@@ -41,31 +41,12 @@ SL.generator = (() => {
 
   const BATCH_SCHEMA = {
     type: 'OBJECT',
-    properties: { soal: { type: 'ARRAY', items: Q_SCHEMA } },
-    required: ['soal']
-  };
-
-  const PLAN_SCHEMA = {
-    type: 'OBJECT',
     properties: {
-      judul: { type: 'STRING' },
-      analisis: { type: 'STRING' },
-      butir: {
-        type: 'ARRAY',
-        items: {
-          type: 'OBJECT',
-          properties: {
-            topik: { type: 'STRING' },
-            indikator: { type: 'STRING' },
-            tipe: { type: 'STRING', enum: TYPE_KEYS }
-          },
-          required: ['topik', 'indikator', 'tipe'],
-          propertyOrdering: ['topik', 'indikator', 'tipe']
-        }
-      }
+      judul: { type: 'STRING', description: 'Judul singkat paket latihan (maks 6 kata). Isi "" bila tidak diminta.' },
+      soal: { type: 'ARRAY', items: Q_SCHEMA }
     },
-    required: ['judul', 'analisis', 'butir'],
-    propertyOrdering: ['judul', 'analisis', 'butir']
+    required: ['judul', 'soal'],
+    propertyOrdering: ['judul', 'soal']
   };
 
   const VERIFY_SCHEMA = {
@@ -273,48 +254,39 @@ ATURAN KUALITAS (wajib dipatuhi):
   }
 
   // ---------- Langkah-langkah ----------
-  async function plan(ctx, n) {
+  async function writeBatch(ctx, specs, existing, part, onCount) {
     const { cfg, primaryParts, signal, onWait } = ctx;
-    const typeRule = cfg.ikuti
-      ? `Tentukan "tipe" tiap butir mengikuti bentuk soal pada sumber (proporsinya juga). Pilihan: ${TYPE_KEYS.join(', ')}.`
-      : `Isi "tipe" dengan "pg" saja (tipe diatur aplikasi).`;
-    const prompt = `${MODE_GUIDE[cfg.mode]}
-${contextLines(cfg)}
-
-TUGAS: Analisis sumber di atas, lalu susun rencana untuk TEPAT ${n} butir soal.
-- "judul": judul singkat paket latihan (maksimal 6 kata, sebut mapel/topiknya).
-- "analisis": 2–5 kalimat: mapel & cakupan materi, dan (jika ada contoh soal) ciri format yang harus ditiru: panjang stimulus, pola kalimat pertanyaan, jumlah opsi, gaya konteks.
-- "butir": tepat ${n} item. Tiap item: "topik" (sub-bab), "indikator" (kemampuan spesifik yang diuji, satu kalimat), "tipe".
-Sebarkan topik merata ke seluruh cakupan sumber. Jangan ada dua butir yang menguji hal yang persis sama.
-${typeRule}`;
-    const { data } = await generateJSON({ parts: [...primaryParts, { text: prompt }], system: SYSTEM, schema: PLAN_SCHEMA, maxOutputTokens: 16000, signal, onWait });
-    return data;
-  }
-
-  async function writeBatch(ctx, specs, existing) {
-    const { cfg, primaryParts, analysis, signal, onWait } = ctx;
-    const list = specs.map((s, i) => `${i + 1}. tipe: ${s.tipe} | tingkat: ${s.tingkat} | topik: ${s.topik} | indikator: ${s.indikator}`).join('\n');
+    const list = specs.map((s, i) => `${i + 1}. tipe: ${s.tipe} | tingkat: ${s.tingkat}`).join('\n');
     const avoid = existing.length
-      ? `\nSoal yang SUDAH ada (jangan buat yang mirip, cari sudut/konteks lain):\n${existing.slice(-40).map(q => `- ${(q.pertanyaan || '').slice(0, 110)}`).join('\n')}\n`
+      ? `\nSoal yang SUDAH ada (jangan buat yang mirip; pilih konsep/sudut/konteks lain):\n${existing.slice(-40).map(q => `- [${q.topik}] ${(q.pertanyaan || '').slice(0, 100)}`).join('\n')}\n`
       : '';
+    const coverage = part.total > 1
+      ? `Paket ini dibuat dalam ${part.total} bagian. Ini bagian ke-${part.no}. Bayangkan cakupan sumber dibagi ${part.total} bagian berurutan, lalu fokuskan bagian ini ke cakupan ke-${part.no} (boleh menyentuh bagian lain bila sumbernya sempit). Dengan begitu seluruh sumber tercakup merata.`
+      : 'Sebarkan soal merata ke seluruh cakupan sumber.';
     const prompt = `${MODE_GUIDE[cfg.mode]}
 ${contextLines(cfg)}
-${analysis ? `Analisis sumber: ${analysis}\n` : ''}${avoid}
-TUGAS: Buat TEPAT ${specs.length} soal, urut sesuai spesifikasi berikut:
+${coverage}
+${avoid}
+TUGAS: Buat TEPAT ${specs.length} soal, urut sesuai spesifikasi:
 ${list}
-
-Ikuti tipe dan tingkat setiap butir. Kembalikan dalam field "soal".`;
+${ctx.ikutiNote}
+Isi "topik" dengan sub-bab yang diuji. ${part.no === 1 ? 'Isi "judul" dengan judul singkat paket (sebut mapel/topiknya).' : 'Isi "judul" dengan "".'}`;
+    const onDelta = (text) => {
+      const n = (text.match(/"pertanyaan"\s*:/g) || []).length;
+      onCount && onCount(Math.min(n, specs.length));
+    };
     try {
-      const { data, model } = await generateJSON({ parts: [...primaryParts, { text: prompt }], system: SYSTEM, schema: BATCH_SCHEMA, signal, onWait });
+      const { data, model } = await generateJSON({ parts: [...primaryParts, { text: prompt }], system: SYSTEM, schema: BATCH_SCHEMA, signal, onWait, onDelta });
       ctx.model = model;
+      if (part.no === 1 && str(data.judul)) ctx.title = str(data.judul);
       return Array.isArray(data.soal) ? data.soal : [];
     } catch (e) {
       // Jawaban terpotong → pecah jadi dua batch lebih kecil
       if (e.kind === 'truncated' && specs.length > 1) {
         const half = Math.ceil(specs.length / 2);
-        const a = await writeBatch(ctx, specs.slice(0, half), existing);
-        const b = await writeBatch(ctx, specs.slice(half), existing);
-        return [...a, ...b];
+        const x = await writeBatch(ctx, specs.slice(0, half), existing, part, onCount);
+        const y = await writeBatch(ctx, specs.slice(half), [...existing], part, c => onCount && onCount(half + c));
+        return [...x, ...y];
       }
       throw e;
     }
@@ -353,54 +325,75 @@ ${targets.map((t, k) => questionForPrompt(t.q, k + 1)).join('\n')}`;
   }
 
   /**
-   * Buat paket soal.
+   * Buat paket soal. Soal dikirim bertahap lewat onBatch(soalBaru, info) begitu lolos cek,
+   * jadi siswa bisa mulai mengerjakan sebelum semuanya selesai.
    * cfg: {mode, sources, jumlah, tipe[], ikuti, tingkat, mapel, jenjang, catatan, cekUlang}
-   * onProgress({phase, done, total, text})
+   * onProgress({phase, ready, writing, total, text})
    */
-  async function run(cfg, { signal, onProgress = () => {} } = {}) {
+  async function run(cfg, { signal, onProgress = () => {}, onBatch = () => {} } = {}) {
     const n = Math.max(1, Math.min(50, cfg.jumlah | 0));
     const kinds = cfg.mode === 'materi' ? ['materi'] : [cfg.mode, 'materi'];
     const ctx = {
       cfg,
       signal,
+      title: '',
       primaryParts: sourceParts(cfg.sources, kinds),
       materiParts: sourceParts(cfg.sources, ['materi']),
-      analysis: '',
+      ikutiNote: cfg.ikuti ? `Untuk butir bertipe "ikuti": tentukan sendiri tipenya mengikuti bentuk soal pada sumber (pilihan: ${TYPE_KEYS.join(', ')}), dengan proporsi seperti di sumber.` : '',
       model: '',
       onWait: (sec) => onProgress({ phase: 'wait', wait: sec })
     };
     const questions = [];
     const stats = { requested: n, dropped: 0, rejected: 0 };
+    const levels = shuffle(levelSequence(cfg.tingkat, n));
+    const types = cfg.ikuti ? Array(n).fill('ikuti') : typeSequence(cfg, n);
+    const specs = types.map((t, i) => ({ tipe: t, tingkat: levels[i] }));
+
+    // Batch pertama kecil supaya cepat bisa mulai; berikutnya 10 soal.
+    const slices = [];
+    const first = Math.min(n, n > 5 ? 5 : n);
+    slices.push(specs.slice(0, first));
+    for (let i = first; i < n; i += BATCH) slices.push(specs.slice(i, i + BATCH));
+
+    let writing = 0;
+    const report = (text) => onProgress({ phase: 'write', ready: questions.length, writing, total: n, text });
+
+    const accept = (made, keep, missing) => {
+      const fresh = [];
+      made.forEach((m, i) => {
+        if (keep[i]) { questions.push(m.q); fresh.push(m.q); }
+        else { stats.dropped++; missing.push(m.spec); }
+      });
+      fresh.forEach(q => { delete q._tok; });
+      if (fresh.length) onBatch(fresh, { title: ctx.title || cfg.mapel || 'Latihan Soal', ready: questions.length, total: n });
+    };
+
+    const checkKeys = async (made) => {
+      if (!cfg.cekUlang || !made.length) return made.map(() => true);
+      try {
+        return await verify(ctx, made.map(m => m.q));
+      } catch (e) {
+        if (e.kind === 'cancel' || e.kind === 'key') throw e;
+        return made.map(() => true); // gagal cek ulang bukan alasan membuang soal
+      }
+    };
 
     try {
-      onProgress({ phase: 'plan', done: 0, total: n, text: 'Membaca sumber & menyusun rencana…' });
-      const p = await plan(ctx, n);
-      ctx.analysis = str(p.analisis);
-      const title = str(p.judul) || cfg.mapel || 'Latihan Soal';
-
-      let items = Array.isArray(p.butir) ? p.butir.filter(b => b && b.topik) : [];
-      if (!items.length) items = [{ topik: cfg.mapel || 'Umum', indikator: 'Konsep utama dari sumber' }];
-      while (items.length < n) items.push(items[items.length % Math.max(1, items.length)]);
-      items = items.slice(0, n);
-
-      const types = cfg.ikuti
-        ? items.map(b => (TYPE_KEYS.includes(b.tipe) ? b.tipe : 'pg'))
-        : typeSequence(cfg, n);
-      const levels = shuffle(levelSequence(cfg.tingkat, n));
-      let specs = items.map((b, i) => ({ idx: i, topik: str(b.topik), indikator: str(b.indikator), tipe: types[i], tingkat: levels[i] }));
-      // urutkan seperti lembar ujian: dikelompokkan per tipe
-      specs.sort((a, b) => TYPE_KEYS.indexOf(a.tipe) - TYPE_KEYS.indexOf(b.tipe) || a.idx - b.idx);
-      specs.forEach((s, i) => { s.idx = i; });
-
-      let pending = specs;
+      let pending = slices;
       for (let round = 0; round < 3 && pending.length; round++) {
         const missing = [];
-        for (let b = 0; b < pending.length; b += BATCH) {
-          const slice = pending.slice(b, b + BATCH);
-          onProgress({ phase: 'write', done: questions.length, total: n, text: round ? 'Mengganti soal yang kurang tepat…' : `Menulis soal ${questions.length + 1}–${Math.min(n, questions.length + slice.length)}…` });
-          const raw = await writeBatch(ctx, slice, questions);
+        let verifying = null; // cek kunci batch sebelumnya berjalan paralel dengan penulisan batch ini
+        let lastMade = [];
+        for (let b = 0; b < pending.length; b++) {
+          const slice = pending[b];
+          writing = 0;
+          report(round ? 'Mengganti soal yang kurang tepat…' : `Menulis soal ${questions.length + 1}–${Math.min(n, questions.length + slice.length)}…`);
+          const part = { no: round ? 1 : b + 1, total: round ? 1 : pending.length };
+          const writeP = writeBatch(ctx, slice, [...questions, ...lastMade.map(m => m.q)], part, c => { if (c !== writing) { writing = c; report(); } });
+          if (verifying) await verifying;
+          const raw = await writeP;
+          writing = 0;
 
-          // pasangkan hasil dengan spesifikasinya
           const made = [];
           slice.forEach((spec, i) => {
             const q = validate(raw[i]);
@@ -409,34 +402,25 @@ ${targets.map((t, k) => questionForPrompt(t.q, k + 1)).join('\n')}`;
             made.push({ q, spec });
           });
 
-          let keep = made.map(() => true);
-          if (cfg.cekUlang && made.length) {
-            onProgress({ phase: 'verify', done: questions.length, total: n, text: 'Mengecek ulang kunci jawaban…' });
-            try {
-              keep = await verify(ctx, made.map(m => m.q));
-            } catch (e) {
-              if (e.kind === 'cancel' || e.kind === 'key') throw e;
-              // gagal cek ulang bukan alasan membuang soal
-            }
-          }
-          made.forEach((m, i) => {
-            if (keep[i]) { m.q.idx = m.spec.idx; questions.push(m.q); }
-            else { stats.dropped++; missing.push(m.spec); }
-          });
-          onProgress({ phase: 'write', done: questions.length, total: n, text: `${questions.length} dari ${n} soal siap` });
+          if (cfg.cekUlang && made.length) onProgress({ phase: 'verify', ready: questions.length, writing: 0, total: n });
+          lastMade = made;
+          verifying = checkKeys(made).then(keep => accept(made, keep, missing));
+          // Batch pertama: tunggu cek selesai supaya siswa bisa segera mulai.
+          if (round === 0 && b === 0) { await verifying; verifying = null; }
         }
-        pending = missing;
+        if (verifying) await verifying;
+        // gabungkan spesifikasi yang hilang jadi batch-batch pengganti
+        pending = [];
+        for (let i = 0; i < missing.length; i += BATCH) pending.push(missing.slice(i, i + BATCH));
       }
 
-      questions.sort((a, b) => a.idx - b.idx);
-      questions.forEach(q => { delete q._tok; delete q.idx; });
+      questions.forEach(q => { delete q._tok; });
       if (!questions.length) throw new AIError('AI belum berhasil membuat soal yang valid. Coba lagi atau perjelas sumbernya.', 'format');
-      return { title, questions, stats: { ...stats, made: questions.length, model: ctx.model } };
+      return { title: ctx.title || cfg.mapel || 'Latihan Soal', questions, stats: { ...stats, made: questions.length, model: ctx.model } };
     } catch (e) {
       if (questions.length && e.kind !== 'cancel') {
-        questions.sort((a, b) => a.idx - b.idx);
-        questions.forEach(q => { delete q._tok; delete q.idx; });
-        e.partial = { title: cfg.mapel || 'Latihan Soal', questions, stats: { ...stats, made: questions.length, model: ctx.model } };
+        questions.forEach(q => { delete q._tok; });
+        e.partial = { title: ctx.title || cfg.mapel || 'Latihan Soal', questions, stats: { ...stats, made: questions.length, model: ctx.model } };
       }
       throw e;
     }

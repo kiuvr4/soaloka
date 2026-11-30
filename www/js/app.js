@@ -129,7 +129,7 @@
     sources: { contoh: { text: '', files: [] }, kisi: { text: '', files: [] }, materi: { text: '', files: [] } },
     opts: { mapel: '', jenjang: 'SMA/SMK', jumlah: 10, tipe: ['pg'], ikuti: true, tingkat: 'campur', latihan: 'latihan', cekUlang: true, catatan: '' },
     session: null,
-    abort: null
+    gen: null // pembuatan soal yang sedang berjalan: {running, setId, total, first, abort}
   };
 
   function loadDraft() {
@@ -377,7 +377,17 @@
   // =====================================================================
   // PROSES MEMBUAT SOAL
   // =====================================================================
+  const greeting = () => {
+    const h = new Date().getHours();
+    return h < 11 ? 'Selamat pagi' : h < 15 ? 'Selamat siang' : h < 18 ? 'Selamat sore' : 'Selamat malam';
+  };
+
   async function startGenerate() {
+    if (S.gen && S.gen.running) {
+      toast('Sora masih menyiapkan paket sebelumnya');
+      if (S.session && S.session.setId === S.gen.setId) openQuiz();
+      return;
+    }
     if (!G.getKey()) { openSettings(); toast('Masukkan API key Gemini dulu'); return; }
     if (!hasContent(S.mode)) { toast(`Isi ${SRC_COPY[S.mode].title.toLowerCase()} dulu ya`); return; }
 
@@ -393,101 +403,138 @@
       catatan: S.opts.catatan.trim(),
       cekUlang: S.opts.cekUlang
     };
+    const first = Math.min(cfg.jumlah, 5);
+    const gen = S.gen = { running: true, setId: null, total: cfg.jumlah, first, abort: new AbortController() };
 
+    // ---- layar progres ----
     show('progress');
-    $('progTitle').textContent = 'Membuat soal…';
-    $('progSpinner').className = 'spinner';
+    $('progSora').innerHTML = SL.sora.sora('think', { book: true });
+    $('progTitle').textContent = 'Sora sedang menyusun soalmu';
+    $('progText').textContent = 'Membaca sumbermu dulu…';
     $('progError').hidden = true;
-    $('progBar').style.width = '3%';
     $('progMeta').textContent = '';
-    $('progActions').innerHTML = '<button class="btn ghost" id="btnCancel" type="button">Batalkan</button>';
-    $('btnCancel').addEventListener('click', () => S.abort && S.abort.abort());
+    const dots = $('progDots');
+    dots.hidden = false;
+    dots.innerHTML = '<i></i>'.repeat(first);
+    const paintDots = (writing, ready) => dots.querySelectorAll('i').forEach((d, k) => {
+      d.className = k < ready ? 'ready' : k < writing ? 'writing' : '';
+    });
     const steps = $('progSteps');
     steps.hidden = false;
+    steps.querySelector('[data-step=write]').textContent = cfg.jumlah > first ? `Menulis ${first} soal pertama` : `Menulis ${first} soal`;
+    steps.querySelector('[data-step=ready]').textContent = cfg.jumlah > first ? `Langsung dikerjakan, ${cfg.jumlah - first} soal lainnya menyusul` : 'Siap dikerjakan';
     steps.querySelectorAll('li').forEach(li => { li.className = ''; });
     steps.querySelector('[data-step=verify]').classList.toggle('skip', !cfg.cekUlang);
+    const markStep = (step) => {
+      const order = ['write', 'verify', 'ready'];
+      steps.querySelectorAll('li').forEach(li => {
+        if (li.classList.contains('skip')) return;
+        const i = order.indexOf(li.dataset.step), p = order.indexOf(step);
+        li.className = i < p ? 'done' : i === p ? 'active' : '';
+      });
+    };
+    markStep('write');
+    $('progActions').innerHTML = '<button class="btn ghost" id="btnCancel" type="button">Batalkan</button>';
+    $('btnCancel').addEventListener('click', () => gen.abort.abort());
+
+    let tipIdx = Math.floor(Math.random() * SL.sora.TIPS.length);
+    const showTip = () => { $('progTip').innerHTML = `<strong>Tips:</strong> ${SL.sora.TIPS[tipIdx++ % SL.sora.TIPS.length]}`; };
+    showTip();
+    const tipTimer = setInterval(() => { if (!gen.setId) showTip(); }, 8000);
 
     const t0 = Date.now();
     const clock = setInterval(() => {
-      if (!$('progMeta').dataset.wait) $('progMeta').textContent = `${fmtTime((Date.now() - t0) / 1000)} berlalu`;
+      if (gen.setId) return;
+      if (!$('progMeta').dataset.wait) $('progMeta').textContent = `${fmtTime((Date.now() - t0) / 1000)}`;
     }, 1000);
 
-    S.abort = new AbortController();
-    const markStep = (phase) => {
-      const order = ['plan', 'write', 'verify'];
-      steps.querySelectorAll('li').forEach(li => {
-        const i = order.indexOf(li.dataset.step), p = order.indexOf(phase);
-        if (li.dataset.step === phase) li.className = 'active';
-        else if (phase === 'verify' && li.dataset.step === 'write') li.className = 'active';
-        else if (i < p) li.className = 'done';
-        else if (!li.classList.contains('skip')) li.className = '';
-      });
+    const onProgress = (p) => {
+      if (gen.setId) { if (currentView === 'quiz') refreshQuizChrome(); return; } // sudah mengerjakan → cukup perbarui header
+      if (p.phase === 'wait') {
+        const meta = $('progMeta');
+        if (p.wait > 0) { meta.dataset.wait = '1'; meta.textContent = `Gemini minta jeda sebentar. Lanjut otomatis dalam ${p.wait} detik…`; }
+        else delete meta.dataset.wait;
+        return;
+      }
+      if (p.phase === 'write') {
+        markStep('write');
+        if (p.writing > 0) $('progText').textContent = `Menulis soal ke-${Math.min(p.writing, first)} dari ${first}…`;
+        paintDots(p.writing, 0);
+      } else if (p.phase === 'verify') {
+        markStep('verify');
+        paintDots(first, 0);
+        $('progText').textContent = 'Mengecek ulang kunci jawabannya, biar nggak ada yang keliru…';
+      }
+    };
+
+    const onBatch = (fresh, info) => {
+      if (!gen.setId) {
+        paintDots(first, first);
+        markStep('ready');
+        const set = { id: `s${Date.now()}`, title: info.title, createdAt: Date.now(), mode: cfg.mode, mapel: cfg.mapel, questions: fresh, attempts: [] };
+        saveSet(set);
+        gen.setId = set.id;
+        startSession(set, null, S.opts.latihan);
+        if (info.total > info.ready) toast(`Yuk mulai! ${info.total - info.ready} soal lainnya menyusul sambil kamu mengerjakan`, 4200);
+        return;
+      }
+      const set = findSet(gen.setId);
+      if (!set) return;
+      set.questions.push(...fresh);
+      saveSet(set);
+      const ss = S.session;
+      if (ss && ss.setId === set.id && !ss.isRetry && !ss.finished) {
+        fresh.forEach(q => {
+          ss.questions.push(q); ss.answers.push(null); ss.checked.push(false);
+          ss.self.push(null); ss.ai.push(null); ss.flagged.push(false);
+        });
+        persistSession();
+      }
+      if (currentView === 'quiz') refreshQuizChrome();
+      if (currentView === 'create') renderResume();
     };
 
     try {
-      const res = await GEN.run(cfg, {
-        signal: S.abort.signal,
-        onProgress: (p) => {
-          if (p.phase === 'wait') {
-            const meta = $('progMeta');
-            if (p.wait > 0) { meta.dataset.wait = '1'; meta.textContent = `Gemini minta jeda sebentar (batas kecepatan). Lanjut otomatis dalam ${p.wait} detik…`; }
-            else { delete meta.dataset.wait; }
-            return;
-          }
-          markStep(p.phase);
-          if (p.text) $('progText').textContent = p.text;
-          const frac = p.phase === 'plan' ? 0.04 : 0.08 + 0.92 * (p.done / p.total);
-          $('progBar').style.width = `${Math.round(frac * 100)}%`;
-        }
-      });
-      clearInterval(clock);
-      finishGenerate(res, cfg);
+      const res = await GEN.run(cfg, { signal: gen.abort.signal, onProgress, onBatch });
+      gen.running = false;
+      const st = res.stats || {};
+      if (st.made < st.requested) toast(`${st.made} dari ${st.requested} soal lolos pengecekan`, 4000);
+      else toast(`Semua ${st.made} soal sudah siap`);
     } catch (e) {
-      clearInterval(clock);
-      if (e.kind === 'cancel' && !e.partial) { show('create'); toast('Dibatalkan'); return; }
-      showGenerateError(e, cfg);
+      gen.running = false;
+      if (!gen.setId) {
+        if (e.kind === 'cancel') { show('create'); toast('Dibatalkan'); }
+        else showGenerateError(e);
+      } else if (e.kind !== 'cancel') {
+        toast(`Sebagian soal gagal dibuat: ${e.message}`, 5000);
+      }
     } finally {
-      S.abort = null;
+      clearInterval(clock);
+      clearInterval(tipTimer);
       delete $('progMeta').dataset.wait;
+      if (currentView === 'quiz') refreshQuizChrome();
+      if (currentView === 'create') renderResume();
     }
   }
 
-  function showGenerateError(e, cfg) {
-    $('progTitle').textContent = e.partial ? 'Sebagian soal sudah jadi' : 'Belum berhasil';
-    $('progSpinner').className = 'spinner done';
+  function showGenerateError(e) {
+    $('progSora').innerHTML = SL.sora.sora('calm');
+    $('progTitle').textContent = 'Belum berhasil';
     $('progSteps').hidden = true;
-    $('progText').textContent = '';
+    $('progDots').hidden = true;
+    $('progText').textContent = 'Maaf, ada kendala waktu membuat soal. Coba lagi ya.';
     $('progMeta').textContent = '';
     const box = $('progError');
     box.hidden = false;
-    box.innerHTML = `<strong>${e.partial ? `${e.partial.questions.length} dari ${cfg.jumlah} soal berhasil dibuat` : 'Terjadi kendala'}</strong>${esc(e.message)}`;
+    box.innerHTML = `<strong>Terjadi kendala</strong>${esc(e.message)}`;
     const acts = [];
-    if (e.partial) acts.push('<button class="btn primary" id="btnUsePartial" type="button">Kerjakan yang sudah jadi</button>');
     if (e.kind === 'key') acts.push('<button class="btn primary" id="btnFixKey" type="button">Atur API key</button>');
-    else acts.push('<button class="btn ghost" id="btnRetry" type="button">Coba lagi</button>');
+    else acts.push('<button class="btn primary" id="btnRetry" type="button">Coba lagi</button>');
     acts.push('<button class="btn ghost" id="btnBack" type="button">Kembali</button>');
     $('progActions').innerHTML = acts.join('');
-    $('btnUsePartial') && $('btnUsePartial').addEventListener('click', () => finishGenerate(e.partial, cfg));
     $('btnFixKey') && $('btnFixKey').addEventListener('click', () => { show('create'); openSettings(); });
     $('btnRetry') && $('btnRetry').addEventListener('click', startGenerate);
     $('btnBack').addEventListener('click', () => show('create'));
-  }
-
-  function finishGenerate(res, cfg) {
-    const set = {
-      id: `s${Date.now()}`,
-      title: res.title,
-      createdAt: Date.now(),
-      mode: cfg.mode,
-      mapel: cfg.mapel,
-      questions: res.questions,
-      attempts: []
-    };
-    saveSet(set);
-    const s = res.stats || {};
-    if (s.made < s.requested) toast(`${s.made} dari ${s.requested} soal lolos pengecekan`, 4000);
-    else if (s.dropped) toast(`${s.dropped} soal diganti karena kuncinya meragukan`, 3500);
-    startSession(set, null, S.opts.latihan);
   }
 
   // =====================================================================
@@ -601,19 +648,10 @@
     const q = ss.questions[i];
     const a = ss.answers[i];
     const locked = ss.finished || ss.checked[i];
-    const n = ss.questions.length;
-    const answeredCount = ss.questions.filter((qq, k) => isAnswered(qq, ss.answers[k])).length;
-
-    $('quizMeta').textContent = `${answeredCount}/${n} dijawab · ${ss.mode === 'latihan' ? 'Mode latihan' : 'Mode ujian'}`;
-    $('quizBar').style.width = `${((i + 1) / n) * 100}%`;
-    $('quizTimer').textContent = fmtTime(ss.elapsed);
-    $('btnFlag').classList.toggle('on', ss.flagged[i]);
-    $('btnPrev').disabled = i === 0;
-    const nextBtn = $('btnNext');
-    nextBtn.innerHTML = i === n - 1 ? `${ss.finished ? 'Lihat hasil' : 'Selesai'} ${icon('check')}` : `Berikutnya ${icon('chevron-right')}`;
+    const total = ss.questions.length + pendingCount(ss);
 
     let body = `<div class="qmeta">
-      <span class="tag num">${i + 1}/${n}</span>
+      <span class="tag num">${i + 1}/${total}</span>
       <span class="tag">${GEN.TYPES[q.tipe]}</span>
       ${q.topik ? `<span class="tag">${esc(q.topik)}</span>` : ''}
       <span class="tag">${esc(q.tingkat)}</span>
@@ -632,6 +670,34 @@
     card.innerHTML = body;
     typeset(card);
     bindAnswerUI(q, i);
+    refreshQuizChrome();
+  }
+
+  const genFor = (ss) => (S.gen && S.gen.running && ss && S.gen.setId === ss.setId && !ss.isRetry && !ss.finished ? S.gen : null);
+  const pendingCount = (ss) => { const g = genFor(ss); return g ? Math.max(0, g.total - ss.questions.length) : 0; };
+
+  /** Header, progres, dan tombol navigasi; aman dipanggil kapan saja tanpa mengganggu jawaban yang sedang diketik. */
+  function refreshQuizChrome() {
+    const ss = S.session;
+    if (!ss) return;
+    const i = ss.idx, n = ss.questions.length, pend = pendingCount(ss), total = n + pend;
+    const answeredCount = ss.questions.filter((qq, k) => isAnswered(qq, ss.answers[k])).length;
+    $('quizTitle').textContent = ss.title;
+    $('quizMeta').textContent = `${answeredCount}/${total} dijawab · ${ss.mode === 'latihan' ? 'Mode latihan' : 'Mode ujian'}`;
+    $('quizBar').style.width = `${((i + 1) / total) * 100}%`;
+    $('quizTimer').textContent = fmtTime(ss.elapsed);
+    const pill = $('quizGen');
+    pill.hidden = !pend;
+    pill.textContent = pend ? `Sora masih menyiapkan ${pend} soal lagi` : '';
+    const tagNum = $('qCard').querySelector('.tag.num');
+    if (tagNum) tagNum.textContent = `${i + 1}/${total}`;
+    $('btnFlag').classList.toggle('on', ss.flagged[i]);
+    $('btnPrev').disabled = i === 0;
+    const nextBtn = $('btnNext');
+    nextBtn.disabled = false;
+    if (i < n - 1) nextBtn.innerHTML = `Berikutnya ${icon('chevron-right')}`;
+    else if (pend) { nextBtn.innerHTML = 'Menunggu soal berikutnya…'; nextBtn.disabled = true; }
+    else nextBtn.innerHTML = `${ss.finished ? 'Lihat hasil' : 'Selesai'} ${icon('check')}`;
     if (!$('navGrid').hidden) renderNavGrid();
   }
 
@@ -774,7 +840,7 @@
       if (k === ss.idx) cls += ' current';
       if (ss.flagged[k]) cls += ' flagged';
       return `<button type="button" class="${cls}" data-k="${k}">${k + 1}</button>`;
-    }).join('');
+    }).join('') + Array.from({ length: pendingCount(ss) }, (_, j) => `<button type="button" class="pending" disabled>${ss.questions.length + j + 1}</button>`).join('');
   }
 
   function goTo(k) {
@@ -789,8 +855,12 @@
     const ss = S.session;
     if (!ss.finished) {
       const unanswered = ss.questions.filter((q, k) => !isAnswered(q, ss.answers[k])).length;
-      const msg = unanswered ? `Masih ada ${unanswered} soal yang belum dijawab. Selesaikan sekarang?` : 'Selesai dan lihat hasil?';
+      const pend = pendingCount(ss);
+      const msg = pend
+        ? `Sora masih menyiapkan ${pend} soal lagi. Selesai sekarang dengan ${ss.questions.length} soal? Soal sisanya tidak jadi dibuat.`
+        : unanswered ? `Masih ada ${unanswered} soal yang belum dijawab. Selesaikan sekarang?` : 'Selesai dan lihat hasil?';
       if (!(await confirmBox(msg, 'Selesai'))) return;
+      if (pend && S.gen) S.gen.abort.abort();
       ss.finished = true;
       recordAttempt();
     }
@@ -843,7 +913,7 @@
     ring.style.setProperty('--p', t.pct);
     ring.style.setProperty('--c', t.pct >= 75 ? 'var(--ok)' : t.pct >= 50 ? 'var(--warn)' : 'var(--bad)');
     $('scoreValue').textContent = t.pct;
-    $('scoreTitle').textContent = t.pct >= 85 ? 'Mantap!' : t.pct >= 70 ? 'Bagus, tinggal sedikit lagi' : t.pct >= 50 ? 'Lumayan, ayo diulang' : 'Yuk pelajari lagi';
+    $('scoreTitle').textContent = t.pct >= 85 ? 'Luar biasa!' : t.pct >= 70 ? 'Bagus sekali' : t.pct >= 50 ? 'Sudah lumayan' : 'Ayo coba lagi';
     $('scoreText').textContent = `${t.right} dari ${t.total} benar · ${fmtTime(ss.elapsed)}${t.pending ? ` · ${t.pending} uraian belum dinilai` : ''}`;
 
     const wrongIdx = ss.questions.map((_, k) => k).filter(k => { const s = sessionScore(ss, k); return s !== null && s < 0.999; });
@@ -877,6 +947,16 @@
         <div class="topic"><div class="topic-row"><span>${esc(x.name)}</span><span>${x.pct}% · ${x.n} soal</span></div>
         <div class="bar"><div class="bar-fill" style="width:${x.pct}%;background:${x.pct >= 75 ? 'var(--ok)' : x.pct >= 50 ? 'var(--warn)' : 'var(--bad)'}"></div></div></div>`).join('');
     } else tc.hidden = true;
+
+    const weak = tlist.length > 1 && tlist[0].pct < 75 ? tlist[0].name : '';
+    $('resultSora').innerHTML = SL.sora.sora(t.pct >= 85 ? 'cheer' : t.pct >= 60 ? 'happy' : 'calm');
+    $('resultBubble').innerHTML = t.pct >= 85
+      ? 'Keren! Kamu sudah menguasai materi ini. Coba naikkan kesulitannya ke <strong>HOTS</strong>.'
+      : t.pct >= 70
+        ? `Bagus! ${weak ? `Sedikit lagi di <strong>${esc(weak)}</strong>. ` : ''}Baca pembahasan soal yang salah supaya makin mantap.`
+        : t.pct >= 50
+          ? `Lumayan! ${weak ? `Fokus dulu ke <strong>${esc(weak)}</strong>, ` : 'Fokus ke soal yang salah, '}lalu ulangi latihannya.`
+          : 'Nggak apa-apa, justru dari sini belajarnya dimulai. Baca pembahasannya pelan-pelan, lalu coba lagi.';
 
     // tombol nilai uraian dengan AI
     const essayIdx = ss.questions.map((q, k) => k).filter(k => {
@@ -957,7 +1037,8 @@
     S.session = ss;
     const done = ss.questions.filter((q, k) => isAnswered(q, ss.answers[k])).length;
     el.hidden = false;
-    el.innerHTML = `<div><strong>${esc(ss.title)}</strong><small>${done}/${ss.questions.length} dijawab · ${fmtTime(ss.elapsed)}</small></div>
+    const pend = pendingCount(ss);
+    el.innerHTML = `<div><strong>${esc(ss.title)}</strong><small>${done}/${ss.questions.length + pend} dijawab · ${fmtTime(ss.elapsed)}${pend ? ` · ${pend} soal sedang dibuat` : ''}</small></div>
       <button class="btn primary" type="button" id="btnResume">${icon('play')} Lanjutkan</button>`;
     $('btnResume').addEventListener('click', openQuiz);
   }
@@ -965,7 +1046,7 @@
   function renderHistory() {
     const sets = getSets();
     const list = $('historyList');
-    if (!sets.length) { list.innerHTML = '<p class="empty">Belum ada paket soal. Buat yang pertama dari halaman depan.</p>'; return; }
+    if (!sets.length) { list.innerHTML = `<div class="empty"><div class="badge-sora">${SL.sora.sora('calm')}</div>Belum ada paket soal.<br>Buat yang pertama dari halaman depan.</div>`; return; }
     list.innerHTML = sets.map(s => {
       const full = (s.attempts || []).filter(a => !a.partial);
       const last = full[full.length - 1];
@@ -1059,8 +1140,24 @@
   // =====================================================================
   // Mulai
   // =====================================================================
+  function initHero() {
+    $('greeting').textContent = greeting();
+    const box = $('heroSora');
+    box.innerHTML = SL.sora.sora('calm');
+    let k = Math.floor(Math.random() * SL.sora.TIPS.length);
+    const tip = () => {
+      box.innerHTML = SL.sora.sora('happy');
+      $('heroBubble').innerHTML = SL.sora.TIPS[k++ % SL.sora.TIPS.length];
+      clearTimeout(box._t);
+      box._t = setTimeout(() => { box.innerHTML = SL.sora.sora('calm'); }, 1600);
+    };
+    box.addEventListener('click', tip);
+    box.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); tip(); } });
+  }
+
   function init() {
     loadDraft();
+    initHero();
     hydrateIcons();
     ['contoh', 'kisi', 'materi'].forEach(buildEditor);
     bindOptions();

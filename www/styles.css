@@ -1,46 +1,60 @@
 /* soaloka — tampilan bersih & minimalis */
+@font-face {
+  font-family: "Fraunces";
+  src: url(vendor/fonts/fraunces.woff2) format("woff2");
+  font-weight: 100 900;
+  font-display: swap;
+}
 :root {
-  --bg: #f7f7f5;
-  --surface: #ffffff;
-  --surface-2: #f1f0ec;
-  --border: #e6e4de;
-  --border-strong: #d4d1c8;
-  --text: #1b1b19;
-  --muted: #6d6b65;
-  --accent: #3a5bd9;
-  --accent-soft: #eef1fd;
+  --bg: #f5f1e8;
+  --surface: #fffdf8;
+  --surface-2: #f0ebdf;
+  --border: #e4ddcd;
+  --border-strong: #d3cab6;
+  --text: #1c2233;
+  --muted: #6b6758;
+  --accent: #27408b;
+  --accent-soft: #e8ecf7;
   --accent-text: #ffffff;
-  --ok: #1d8a4f;
-  --ok-soft: #e8f6ee;
-  --bad: #c9423a;
-  --bad-soft: #fcecea;
-  --warn: #b7791f;
-  --warn-soft: #fdf4e3;
-  --radius: 14px;
-  --radius-sm: 10px;
-  --shadow: 0 1px 2px rgba(20, 20, 15, .04), 0 4px 16px rgba(20, 20, 15, .04);
+  --gold: #b8892b;
+  --gold-soft: #f6ecd5;
+  --ok: #2b7a4b;
+  --ok-soft: #e5f2e8;
+  --bad: #b8443a;
+  --bad-soft: #f8e6e2;
+  --warn: #a8741c;
+  --warn-soft: #f8eed9;
+  --radius: 18px;
+  --radius-sm: 12px;
+  --shadow: 0 1px 2px rgba(60, 45, 20, .05), 0 8px 24px -12px rgba(60, 45, 20, .12);
   --font: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --serif: "Fraunces", "Iowan Old Style", Georgia, "Times New Roman", serif;
+  --sora-fur: #fffdf8; --sora-soft: #f3eee2; --sora-line: #1f2638; --sora-cap: #1f2638;
+  --sora-gold: #c99a35; --sora-blush: #f2b8ae; --sora-paper: #fffdf8; --sora-badge: #efe8d8;
   color-scheme: light;
 }
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg: #131313;
-    --surface: #1b1b1b;
-    --surface-2: #232323;
-    --border: #2b2b2b;
-    --border-strong: #3a3a3a;
-    --text: #ececea;
-    --muted: #9c9a94;
-    --accent: #7d95ff;
-    --accent-soft: #1f2540;
-    --accent-text: #0f1220;
-    --ok: #4cc283;
-    --ok-soft: #15291e;
-    --bad: #ef6b62;
-    --bad-soft: #321a18;
-    --warn: #e0a84a;
-    --warn-soft: #2f2615;
+    --bg: #13151b;
+    --surface: #1b1e26;
+    --surface-2: #232733;
+    --border: #2c303c;
+    --border-strong: #3b4050;
+    --text: #ece8de;
+    --muted: #a19c8f;
+    --accent: #93a8f0;
+    --accent-soft: #232b45;
+    --accent-text: #10142a;
+    --gold: #d9b260;
+    --gold-soft: #322a19;
+    --ok: #6cc08d;
+    --ok-soft: #18291f;
+    --bad: #eb7d72;
+    --bad-soft: #35201d;
+    --warn: #e0ac55;
+    --warn-soft: #30271a;
     --shadow: none;
+    --sora-badge: #e4dccb;
     color-scheme: dark;
   }
 }
@@ -59,8 +73,8 @@ body {
 button, input, select, textarea { font: inherit; color: inherit; }
 button { cursor: pointer; }
 a { color: var(--accent); }
-h1 { font-size: 24px; line-height: 1.25; letter-spacing: -0.02em; margin: 8px 0 4px; }
-h2 { font-size: 17px; letter-spacing: -0.01em; margin: 0; }
+h1 { font-family: var(--serif); font-weight: 600; font-variation-settings: "SOFT" 60, "opsz" 40; font-size: 27px; line-height: 1.2; letter-spacing: -0.015em; margin: 8px 0 4px; }
+h2 { font-family: var(--serif); font-weight: 600; font-variation-settings: "SOFT" 60; font-size: 19px; letter-spacing: -0.005em; margin: 0; }
 .lead { color: var(--muted); margin: 0 0 20px; }
 .hint { color: var(--muted); font-size: 13px; }
 .center { text-align: center; justify-content: center; }
@@ -75,8 +89,9 @@ svg.i { width: 20px; height: 20px; flex: none; stroke: currentColor; fill: none;
   backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
   max-width: 760px; margin: 0 auto;
 }
-.brand { background: none; border: 0; padding: 4px 0; font-size: 20px; font-weight: 750; letter-spacing: -0.03em; }
-.brand span { color: var(--accent); }
+.brand { display: flex; align-items: center; gap: 0; background: none; border: 0; padding: 4px 0; font-family: var(--serif); font-size: 22px; font-weight: 650; font-variation-settings: "SOFT" 80; letter-spacing: -0.02em; }
+.brand .brand-dot { color: var(--gold); }
+.brand .sora { width: 34px; height: 34px; }
 .topbar-actions { display: flex; gap: 4px; }
 main { max-width: 760px; margin: 0 auto; padding: 4px 16px calc(env(safe-area-inset-bottom) + 40px); }
 .view { animation: fade .18s ease; }
@@ -134,8 +149,9 @@ main { max-width: 760px; margin: 0 auto; padding: 4px 16px calc(env(safe-area-in
 }
 .mode:hover { border-color: var(--border-strong); }
 .mode[aria-selected="true"] { border-color: var(--accent); background: var(--accent-soft); box-shadow: inset 0 0 0 1px var(--accent); }
-.mode-icon { color: var(--accent); margin-bottom: 6px; }
-.mode-name { font-weight: 650; }
+.mode-icon { color: var(--accent); margin-bottom: 8px; width: 36px; height: 36px; border-radius: 11px; display: grid; place-items: center; background: var(--accent-soft); }
+.mode[aria-selected="true"] .mode-icon { background: var(--accent); color: var(--accent-text); }
+.mode-name { font-weight: 650; font-size: 15px; }
 .mode-sub { color: var(--muted); font-size: 12.5px; line-height: 1.3; }
 @media (max-width: 420px) {
   .mode { padding: 12px 10px; }
@@ -336,7 +352,7 @@ details.support[open] .chev { transform: rotate(180deg); }
 .icon-btn.flag.on .i { fill: currentColor; }
 
 /* ---------- Result ---------- */
-.score-card { display: flex; align-items: center; gap: 18px; margin: 12px 0 8px; }
+.score-card { display: flex; align-items: center; gap: 16px; margin: 12px 0 8px; }
 .score-card .lead { margin: 0; }
 .ring {
   --p: 0; --c: var(--accent);
@@ -398,3 +414,73 @@ hr { border: 0; border-top: 1px solid var(--border); margin: 16px 0; }
 @media print {
   .topbar, .quiz-nav, .quiz-head, #resultActions { display: none; }
 }
+
+/* ---------- Sora (maskot) ---------- */
+.sora { display: block; overflow: visible; }
+.s-fur { fill: var(--sora-fur); stroke: var(--sora-line); stroke-linejoin: round; }
+.s-soft { fill: var(--sora-soft); }
+.s-line { fill: none; stroke: var(--sora-line); stroke-linecap: round; stroke-linejoin: round; }
+.s-thin { opacity: .45; }
+.s-ink { fill: var(--sora-line); }
+.s-blush { fill: var(--sora-blush); opacity: .75; }
+.s-lens { fill: rgba(255, 255, 255, .25); stroke: var(--sora-line); }
+.s-capfill { fill: var(--sora-cap); stroke: var(--sora-cap); stroke-linejoin: round; }
+.s-gold { fill: var(--sora-gold); }
+.s-goldline { fill: none; stroke: var(--sora-gold); stroke-linecap: round; stroke-linejoin: round; }
+.s-tongue { fill: #e98a83; }
+.s-page { fill: var(--sora-paper); stroke: var(--sora-line); stroke-linejoin: round; }
+.s-eyes { animation: blink 5s infinite; transform-origin: 80px 96px; }
+@keyframes blink { 0%, 96%, 100% { transform: scaleY(1); } 98% { transform: scaleY(.1); } }
+.badge-sora { flex: none; border-radius: 50%; background: var(--sora-badge); display: grid; place-items: center; overflow: hidden; }
+.badge-sora .sora { width: 92%; height: 92%; margin-top: 8%; }
+.bob { animation: bob 2.4s ease-in-out infinite; }
+@keyframes bob { 50% { transform: translateY(-5px) rotate(-1.5deg); } }
+@media (prefers-reduced-motion: reduce) { .bob, .s-eyes { animation: none; } }
+
+/* ---------- Hero & gelembung bicara ---------- */
+.hero { margin: 8px 0 18px; }
+.hero h1 { margin: 0 0 14px; }
+.hero-talk { display: flex; align-items: center; gap: 12px; }
+.hero .badge-sora { width: 76px; height: 76px; cursor: pointer; }
+.hero .bubble { flex: 1; border-radius: 16px 16px 16px 16px; }
+.hero .bubble::before { content: ""; position: absolute; left: -7px; top: 50%; width: 12px; height: 12px; background: var(--surface); border-left: 1px solid var(--border); border-bottom: 1px solid var(--border); transform: translateY(-50%) rotate(45deg); }
+.bubble {
+  position: relative; display: inline-block;
+  padding: 10px 14px; border-radius: 16px 16px 16px 4px;
+  background: var(--surface); border: 1px solid var(--border);
+  font-size: 14px; color: var(--muted); line-height: 1.45; box-shadow: var(--shadow);
+}
+.bubble strong { color: var(--text); }
+.bubble em { font-style: italic; color: var(--text); }
+.eyebrow { font-size: 12px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--gold); margin: 0 0 2px; }
+
+/* ---------- Kertas bergaris tipis di kartu soal ---------- */
+.qcard { position: relative; }
+.qcard::before {
+  content: ""; position: absolute; left: 0; top: 18px; bottom: 18px; width: 3px; border-radius: 0 3px 3px 0;
+  background: var(--gold); opacity: .55;
+}
+.qtext { font-family: var(--serif); font-variation-settings: "opsz" 20; font-size: 17.5px; font-weight: 450; }
+.score-card h1 { font-size: 26px; }
+.card-title { display: flex; align-items: center; gap: 8px; }
+
+/* ---------- Progres dengan Sora ---------- */
+.progress-wrap .badge-sora { width: 132px; height: 132px; margin: 0 auto 14px; }
+.progress-wrap .bubble { margin: 4px auto 18px; border-radius: 16px; max-width: 380px; text-align: left; }
+.live { font-variant-numeric: tabular-nums; }
+.dots { display: flex; gap: 6px; justify-content: center; margin: 6px 0 4px; flex-wrap: wrap; }
+.dots i { width: 22px; height: 6px; border-radius: 3px; background: var(--surface-2); transition: background .3s; }
+.dots i.writing { background: color-mix(in srgb, var(--accent) 45%, var(--surface-2)); animation: pulse .9s infinite alternate; }
+.dots i.ready { background: var(--accent); }
+
+/* ---------- Soal masih dibuat (latar belakang) ---------- */
+.gen-pill {
+  display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--accent);
+}
+.gen-pill::before { content: ""; width: 10px; height: 10px; border-radius: 50%; border: 2px solid currentColor; border-top-color: transparent; animation: spin .8s linear infinite; }
+.navgrid button.pending { border-style: dashed; color: var(--muted); opacity: .6; }
+.score-card .badge-sora { width: 96px; height: 96px; }
+.score-mini { display: flex; align-items: center; gap: 14px; margin: 8px 0 16px; }
+.empty .badge-sora { width: 110px; height: 110px; margin: 0 auto 12px; }
+.quiz-title small { display: block; }
+.quiz-title .gen-pill { display: flex; }

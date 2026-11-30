@@ -11,7 +11,8 @@ SL.gemini = (() => {
   const MODEL_CACHE = 'soaloka.models.v2';
   const CACHE_TTL = 12 * 60 * 60 * 1000;
   const FALLBACK_MODELS = ['gemini-flash-latest', 'gemini-2.5-flash', 'gemini-3-flash-preview', 'gemini-2.5-pro'];
-  const TIMEOUT_MS = 180000;
+  const FIRST_BYTE_MS = 120000; // batas menunggu respons pertama
+  const IDLE_MS = 60000;        // batas diam saat streaming
 
   class AIError extends Error {
     constructor(message, kind, extra = {}) {
@@ -138,21 +139,60 @@ SL.gemini = (() => {
     });
   }
 
-  async function post(model, key, body, signal) {
+  /** Batas "mikir" per keluarga model: cukup untuk teliti, tidak sampai bermenit-menit. */
+  const noThinkCfg = new Set();
+  function thinkingFor(model, level) {
+    if (noThinkCfg.has(model) || !level) return null;
+    if (/^gemini-3/.test(model)) return { thinkingLevel: level === 'high' ? 'high' : 'low' };
+    if (/^gemini-2\.5-flash/.test(model)) return { thinkingBudget: level === 'high' ? 8192 : 1024 };
+    if (/^gemini-2\.5-pro/.test(model)) return { thinkingBudget: level === 'high' ? 8192 : 1024 };
+    return null; // alias "-latest": biarkan default
+  }
+
+  /**
+   * Kirim request. Dengan onDelta, pakai streaming (SSE) supaya teks masuk sedikit demi sedikit
+   * dan batas waktu dihitung dari "diam terlalu lama", bukan total durasi.
+   * Hasil streaming dirakit ulang jadi bentuk respons biasa.
+   */
+  async function post(model, key, body, signal, onDelta) {
     const ctrl = new AbortController();
     let timedOut = false;
-    const timer = setTimeout(() => { timedOut = true; ctrl.abort(); }, TIMEOUT_MS);
+    let timer;
+    const arm = (ms) => { clearTimeout(timer); timer = setTimeout(() => { timedOut = true; ctrl.abort(); }, ms); };
+    arm(FIRST_BYTE_MS);
     const onAbort = () => ctrl.abort();
     signal && signal.addEventListener('abort', onAbort, { once: true });
+    const stream = Boolean(onDelta);
     try {
-      const res = await fetch(`${BASE}/models/${model}:generateContent`, {
+      const res = await fetch(`${BASE}/models/${model}:${stream ? 'streamGenerateContent?alt=sse' : 'generateContent'}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
         body: JSON.stringify(body),
         signal: ctrl.signal
       });
-      const text = await res.text();
-      return { status: res.status, ok: res.ok, text };
+      if (!stream || !res.ok || !res.body || !res.body.getReader) {
+        const text = await res.text();
+        if (!stream || !res.ok) return { status: res.status, ok: res.ok, text };
+        return { status: res.status, ok: true, text: JSON.stringify(mergeSSE(text, onDelta)) };
+      }
+      const reader = res.body.getReader();
+      const dec = new TextDecoder();
+      let buf = '';
+      const acc = { text: '', finishReason: '', blockReason: '' };
+      for (;;) {
+        arm(IDLE_MS);
+        const { done, value } = await reader.read();
+        if (done) break;
+        buf += dec.decode(value, { stream: true });
+        let nl;
+        while ((nl = buf.indexOf('\n')) !== -1) {
+          const line = buf.slice(0, nl).trim();
+          buf = buf.slice(nl + 1);
+          if (line.startsWith('data:')) absorb(acc, line.slice(5), onDelta);
+        }
+      }
+      if (buf.trim().startsWith('data:')) absorb(acc, buf.trim().slice(5), onDelta);
+      return { status: 200, ok: true, text: JSON.stringify(toResponse(acc)) };
     } catch (e) {
       if (signal && signal.aborted) throw new AIError('Dibatalkan.', 'cancel');
       if (timedOut) return { status: 0, timeout: true };
@@ -161,6 +201,28 @@ SL.gemini = (() => {
       clearTimeout(timer);
       signal && signal.removeEventListener('abort', onAbort);
     }
+  }
+
+  function absorb(acc, raw, onDelta) {
+    let chunk;
+    try { chunk = JSON.parse(raw); } catch { return; }
+    const c = (chunk.candidates || [])[0];
+    if (chunk.promptFeedback && chunk.promptFeedback.blockReason) acc.blockReason = chunk.promptFeedback.blockReason;
+    if (!c) return;
+    const add = ((c.content && c.content.parts) || []).filter(p => !p.thought).map(p => p.text || '').join('');
+    if (add) { acc.text += add; onDelta && onDelta(acc.text); }
+    if (c.finishReason) acc.finishReason = c.finishReason;
+  }
+
+  function mergeSSE(text, onDelta) {
+    const acc = { text: '', finishReason: '', blockReason: '' };
+    text.split('\n').forEach(l => { l = l.trim(); if (l.startsWith('data:')) absorb(acc, l.slice(5), onDelta); });
+    return toResponse(acc);
+  }
+
+  function toResponse(acc) {
+    if (!acc.text && acc.blockReason) return { promptFeedback: { blockReason: acc.blockReason } };
+    return { candidates: [{ content: { parts: [{ text: acc.text }] }, finishReason: acc.finishReason || 'STOP' }] };
   }
 
   function parseJSON(text) {
@@ -177,7 +239,7 @@ SL.gemini = (() => {
    * Kirim satu permintaan JSON ke Gemini.
    * @returns {Promise<{data:any, model:string}>}
    */
-  async function generateJSON({ parts, system, schema, maxOutputTokens = 32000, signal, onWait }) {
+  async function generateJSON({ parts, system, schema, maxOutputTokens = 32000, signal, onWait, onDelta, thinking = 'low' }) {
     const key = getKey();
     if (!key) throw new AIError('Masukkan Gemini API key dulu di Pengaturan.', 'key');
 
@@ -196,7 +258,9 @@ SL.gemini = (() => {
       while (attempt < 4) {
         attempt++;
         if (signal && signal.aborted) throw new AIError('Dibatalkan.', 'cancel');
-        const r = await post(model, key, body, signal);
+        const tc = thinkingFor(model, thinking);
+        if (tc) body.generationConfig.thinkingConfig = tc; else delete body.generationConfig.thinkingConfig;
+        const r = await post(model, key, body, signal, onDelta);
 
         if (r.ok) {
           const json = parseJSON(r.text) || {};
@@ -234,6 +298,7 @@ SL.gemini = (() => {
 
         if (r.status === 400) {
           if (low.includes('api key') || low.includes('api_key')) throw keyError(r.text);
+          if (tc && low.includes('thinking')) { noThinkCfg.add(model); attempt--; continue; }
           if (low.includes('location')) throw keyError(r.text);
           if (low.includes('payload size') || low.includes('too large') || low.includes('exceeds the maximum')) {
             throw new AIError('File yang diunggah terlalu besar. Kurangi jumlah atau ukuran file.', 'too-large');

@@ -13,7 +13,7 @@
 </head>
 <body>
   <header class="topbar">
-    <button class="brand" id="btnHome" type="button" aria-label="Beranda">soaloka<span>.</span></button>
+    <button class="brand" id="btnHome" type="button" aria-label="Beranda">soaloka<span class="brand-dot">.</span></button>
     <div class="topbar-actions">
       <button class="icon-btn" id="btnHistory" type="button" aria-label="Riwayat" data-icon="clock"></button>
       <button class="icon-btn" id="btnSettings" type="button" aria-label="Pengaturan" data-icon="settings">
@@ -27,8 +27,14 @@
     <section class="view" id="view-create">
       <div id="resumeBanner" class="resume" hidden></div>
 
-      <h1>Mau latihan apa hari ini?</h1>
-      <p class="lead">Pilih sumbernya, nanti AI menyusun paket latihan untukmu.</p>
+      <div class="hero">
+        <p class="eyebrow" id="greeting">Halo</p>
+        <h1>Mau latihan apa hari ini?</h1>
+        <div class="hero-talk">
+          <div class="badge-sora" id="heroSora" role="button" tabindex="0" aria-label="Sora, ketuk untuk tips belajar"></div>
+          <div class="bubble" id="heroBubble">Hai, aku <strong>Sora</strong>. Kirim contoh soal, kisi-kisi, atau materimu, nanti aku susunkan latihannya.</div>
+        </div>
+      </div>
 
       <div class="modes" role="tablist" aria-label="Sumber soal">
         <button class="mode" role="tab" data-mode="contoh" type="button">
@@ -133,16 +139,17 @@
     <!-- ============ PROSES ============ -->
     <section class="view" id="view-progress" hidden>
       <div class="progress-wrap">
-        <div class="spinner" id="progSpinner"></div>
-        <h1 id="progTitle">Membuat soal…</h1>
-        <p class="lead" id="progText">Menyiapkan…</p>
-        <div class="bar"><div class="bar-fill" id="progBar"></div></div>
-        <p class="hint" id="progMeta"></p>
+        <div class="badge-sora bob" id="progSora"></div>
+        <h1 id="progTitle">Sora sedang menyusun soalmu</h1>
+        <div class="bubble" id="progText">Membaca sumbermu dulu…</div>
+        <div class="dots" id="progDots"></div>
+        <p class="hint live" id="progMeta"></p>
         <ol class="steps" id="progSteps">
-          <li data-step="plan">Membaca sumber &amp; menyusun rencana</li>
-          <li data-step="write">Menulis soal</li>
+          <li data-step="write">Menulis soal-soal pertama</li>
           <li data-step="verify">Mengecek ulang kunci jawaban</li>
+          <li data-step="ready">Langsung dikerjakan, sisanya menyusul</li>
         </ol>
+        <p class="hint" id="progTip"></p>
         <div id="progError" class="error-box" hidden></div>
         <div class="row center" id="progActions">
           <button class="btn ghost" id="btnCancel" type="button">Batalkan</button>
@@ -157,6 +164,7 @@
         <div class="quiz-title">
           <strong id="quizTitle"></strong>
           <small id="quizMeta"></small>
+          <small class="gen-pill" id="quizGen" hidden></small>
         </div>
         <span class="timer" id="quizTimer">0:00</span>
         <button class="icon-btn" id="btnGrid" type="button" aria-label="Daftar soal" data-icon="grid"></button>
@@ -181,6 +189,10 @@
           <h1 id="scoreTitle">Hasil latihan</h1>
           <p class="lead" id="scoreText"></p>
         </div>
+      </div>
+      <div class="score-mini">
+        <div class="badge-sora" id="resultSora" style="width:64px;height:64px"></div>
+        <div class="bubble" id="resultBubble"></div>
       </div>
       <div class="row wrap" id="resultActions"></div>
       <div class="card" id="topicCard"></div>
@@ -257,6 +269,7 @@
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
+  <script src="js/mascot.js"></script>
   <script src="js/gemini.js"></script>
   <script src="js/files.js"></script>
   <script src="js/generator.js"></script>
