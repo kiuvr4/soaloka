@@ -149,6 +149,35 @@
   }
 
   // =====================================================================
+  // Oka, si maskot
+  // =====================================================================
+  const OKA = SL.mascot;
+  const okaIn = (id, mood) => { const el = $(id); if (el && el.dataset.mood !== mood) { el.innerHTML = OKA.svg(mood); el.dataset.mood = mood; } };
+
+  const TIPS = [
+    'Mengerjakan soal latihan (<b>retrieval practice</b>) terbukti lebih ampuh daripada membaca ulang catatan.',
+    'Belajar sedikit tapi sering (<b>spaced repetition</b>) bikin materi nempel lebih lama.',
+    'Salah itu bagus! Otak paling banyak belajar waktu memperbaiki kesalahan.',
+    'Coba jawab dulu sebelum lihat pembahasan, walau cuma menebak.',
+    'Jelaskan ulang konsep dengan kata-katamu sendiri. Kalau bisa, berarti sudah paham.',
+    'Istirahat 5 menit tiap 25 menit belajar (<b>teknik Pomodoro</b>) menjaga fokus.',
+    'Tidur cukup membantu otak menyimpan apa yang tadi dipelajari.',
+    'Campur beberapa topik dalam satu sesi (<b>interleaving</b>) melatih otak memilih strategi.',
+    'Tandai soal yang ragu-ragu, lalu ulangi khusus soal itu besok.',
+    'Soal HOTS biasanya minta kamu menganalisis data, bukan sekadar mengingat.'
+  ];
+  function greeting() {
+    const h = new Date().getHours();
+    const w = h < 11 ? 'Selamat pagi' : h < 15 ? 'Selamat siang' : h < 19 ? 'Selamat sore' : 'Selamat malam';
+    const lines = [
+      `${w}! Aku <b>Oka</b>, teman belajarmu. Siap latihan?`,
+      `${w}! Kasih aku materinya, nanti aku susun soalnya.`,
+      `${w}! Sedikit latihan tiap hari lebih ampuh daripada sistem kebut semalam.`
+    ];
+    return lines[Math.floor(Math.random() * lines.length)];
+  }
+
+  // =====================================================================
   // Navigasi antar layar
   // =====================================================================
   let currentView = 'create';
@@ -156,7 +185,7 @@
     document.querySelectorAll('.view').forEach(v => { v.hidden = v.id !== `view-${view}`; });
     currentView = view;
     window.scrollTo({ top: 0 });
-    if (view === 'create') renderResume();
+    if (view === 'create') { renderResume(); okaIn('heroOka', 'hai'); $('okaSays').innerHTML = greeting(); }
     if (view === 'history') renderHistory();
   }
 
@@ -395,8 +424,18 @@
     };
 
     show('progress');
-    $('progTitle').textContent = 'Membuat soal…';
+    $('progTitle').textContent = 'Menyusun paket soal…';
     $('progSpinner').className = 'spinner';
+    okaIn('progOka', 'mikir');
+    const count = $('progCount');
+    count.hidden = true;
+    const tipEl = $('progTip');
+    let tipIdx = Math.floor(Math.random() * TIPS.length);
+    tipEl.innerHTML = `<b>Tahukah kamu?</b> ${TIPS[tipIdx]}`;
+    const tipTimer = setInterval(() => {
+      tipEl.classList.add('fade');
+      setTimeout(() => { tipIdx = (tipIdx + 1) % TIPS.length; tipEl.innerHTML = `<b>Tahukah kamu?</b> ${TIPS[tipIdx]}`; tipEl.classList.remove('fade'); }, 300);
+    }, 7000);
     $('progError').hidden = true;
     $('progBar').style.width = '3%';
     $('progMeta').textContent = '';
@@ -436,14 +475,17 @@
           }
           markStep(p.phase);
           if (p.text) $('progText').textContent = p.text;
+          if (p.phase !== 'plan') { count.hidden = false; count.innerHTML = `${p.done}<small> / ${p.total} soal</small>`; }
           const frac = p.phase === 'plan' ? 0.04 : 0.08 + 0.92 * (p.done / p.total);
           $('progBar').style.width = `${Math.round(frac * 100)}%`;
         }
       });
       clearInterval(clock);
+      clearInterval(tipTimer);
       finishGenerate(res, cfg);
     } catch (e) {
       clearInterval(clock);
+      clearInterval(tipTimer);
       if (e.kind === 'cancel' && !e.partial) { show('create'); toast('Dibatalkan'); return; }
       showGenerateError(e, cfg);
     } finally {
@@ -455,6 +497,9 @@
   function showGenerateError(e, cfg) {
     $('progTitle').textContent = e.partial ? 'Sebagian soal sudah jadi' : 'Belum berhasil';
     $('progSpinner').className = 'spinner done';
+    okaIn('progOka', e.partial ? 'baca' : 'sedih');
+    $('progTip').innerHTML = e.partial ? '<b>Oka:</b> Sebagian sudah jadi, bisa langsung dikerjakan kok.' : '<b>Oka:</b> Waduh, ada kendala. Tenang, kita coba lagi ya.';
+    $('progCount').hidden = true;
     $('progSteps').hidden = true;
     $('progText').textContent = '';
     $('progMeta').textContent = '';
@@ -843,6 +888,9 @@
     ring.style.setProperty('--p', t.pct);
     ring.style.setProperty('--c', t.pct >= 75 ? 'var(--ok)' : t.pct >= 50 ? 'var(--warn)' : 'var(--bad)');
     $('scoreValue').textContent = t.pct;
+    okaIn('scoreOka', t.pct >= 70 ? 'senang' : t.pct >= 50 ? 'hai' : 'sedih');
+    const grade = t.pct >= 90 ? ['A', 'Istimewa'] : t.pct >= 80 ? ['B+', 'Sangat baik'] : t.pct >= 70 ? ['B', 'Baik'] : t.pct >= 60 ? ['C', 'Cukup'] : t.pct >= 50 ? ['D', 'Perlu latihan'] : ['E', 'Ayo belajar lagi'];
+    $('scoreGrade').innerHTML = `Predikat <b>${grade[0]}</b> · ${grade[1]}`;
     $('scoreTitle').textContent = t.pct >= 85 ? 'Mantap!' : t.pct >= 70 ? 'Bagus, tinggal sedikit lagi' : t.pct >= 50 ? 'Lumayan, ayo diulang' : 'Yuk pelajari lagi';
     $('scoreText').textContent = `${t.right} dari ${t.total} benar · ${fmtTime(ss.elapsed)}${t.pending ? ` · ${t.pending} uraian belum dinilai` : ''}`;
 
@@ -965,7 +1013,7 @@
   function renderHistory() {
     const sets = getSets();
     const list = $('historyList');
-    if (!sets.length) { list.innerHTML = '<p class="empty">Belum ada paket soal. Buat yang pertama dari halaman depan.</p>'; return; }
+    if (!sets.length) { list.innerHTML = `<div class="empty"><div class="empty-oka">${OKA.svg('baca')}</div>Belum ada paket soal.<br>Buat yang pertama dari halaman depan, nanti Oka simpan di sini.</div>`; return; }
     list.innerHTML = sets.map(s => {
       const full = (s.attempts || []).filter(a => !a.partial);
       const last = full[full.length - 1];
@@ -1060,6 +1108,7 @@
   // Mulai
   // =====================================================================
   function init() {
+    $('brandOka').innerHTML = OKA.svg('logo', { head: true, title: '' });
     loadDraft();
     hydrateIcons();
     ['contoh', 'kisi', 'materi'].forEach(buildEditor);

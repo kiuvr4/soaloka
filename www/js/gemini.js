@@ -177,7 +177,17 @@ SL.gemini = (() => {
    * Kirim satu permintaan JSON ke Gemini.
    * @returns {Promise<{data:any, model:string}>}
    */
-  async function generateJSON({ parts, system, schema, maxOutputTokens = 32000, signal, onWait }) {
+  // Tingkat "berpikir" model. Berpikir panjang = jawaban jauh lebih lambat, jadi
+  // untuk menulis soal cukup "low"; mode Teliti dibiarkan berpikir bebas.
+  function thinkingConfig(model, level) {
+    if (!level || level === 'auto') return null;
+    if (/^gemini-3/.test(model)) return { thinkingLevel: level === 'high' ? 'high' : 'low' };
+    // gemini-2.5 & alias -latest memakai thinkingBudget (bila ditolak, otomatis dilepas)
+    if (level === 'high') return { thinkingBudget: -1 };
+    return { thinkingBudget: /pro/.test(model) ? 512 : 384 };
+  }
+
+  async function generateJSON({ parts, system, schema, maxOutputTokens = 32000, signal, onWait, thinking }) {
     const key = getKey();
     if (!key) throw new AIError('Masukkan Gemini API key dulu di Pengaturan.', 'key');
 
@@ -190,13 +200,17 @@ SL.gemini = (() => {
 
     let lastErr = new AIError('Gagal terhubung ke Gemini.', 'server');
 
+    if (getPref() === 'teliti' && thinking !== 'high') thinking = 'auto';
+
     for (const model of chain) {
       let attempt = 0;
       let formatRetry = false;
+      let think = thinkingConfig(model, thinking);
       while (attempt < 4) {
         attempt++;
         if (signal && signal.aborted) throw new AIError('Dibatalkan.', 'cancel');
-        const r = await post(model, key, body, signal);
+        const req = think ? { ...body, generationConfig: { ...body.generationConfig, thinkingConfig: think } } : body;
+        const r = await post(model, key, req, signal);
 
         if (r.ok) {
           const json = parseJSON(r.text) || {};
@@ -233,6 +247,7 @@ SL.gemini = (() => {
         const low = msg.toLowerCase();
 
         if (r.status === 400) {
+          if (think && low.includes('thinking')) { think = null; attempt--; continue; } // model tak mendukung pengaturan ini
           if (low.includes('api key') || low.includes('api_key')) throw keyError(r.text);
           if (low.includes('location')) throw keyError(r.text);
           if (low.includes('payload size') || low.includes('too large') || low.includes('exceeds the maximum')) {

@@ -1,13 +1,12 @@
 /* soaloka — mesin pembuat soal
- * Alur: 1 request "rencana" (cakupan topik & indikator) → beberapa batch berisi
- * maksimal 10 soal → validasi lokal → cek ulang kunci oleh AI (opsional) → isi
- * kekurangan. Untuk 40 soal biasanya cuma butuh ±9 request. */
+ * Alur: 1 request "rencana" (cakupan topik & indikator) → beberapa batch kecil
+ * yang ditulis paralel → validasi lokal → cek ulang kunci oleh AI (opsional) →
+ * isi kekurangan. Untuk 40 soal: 1 rencana + 5 batch paralel (+5 cek ulang). */
 window.SL = window.SL || {};
 
 SL.generator = (() => {
   const { generateJSON, AIError } = SL.gemini;
-  const BATCH = 10;
-
+  
   const TYPES = {
     pg: 'Pilihan Ganda',
     pg_kompleks: 'PG Kompleks',
@@ -287,7 +286,7 @@ TUGAS: Analisis sumber di atas, lalu susun rencana untuk TEPAT ${n} butir soal.
 - "butir": tepat ${n} item. Tiap item: "topik" (sub-bab), "indikator" (kemampuan spesifik yang diuji, satu kalimat), "tipe".
 Sebarkan topik merata ke seluruh cakupan sumber. Jangan ada dua butir yang menguji hal yang persis sama.
 ${typeRule}`;
-    const { data } = await generateJSON({ parts: [...primaryParts, { text: prompt }], system: SYSTEM, schema: PLAN_SCHEMA, maxOutputTokens: 16000, signal, onWait });
+    const { data } = await generateJSON({ parts: [...primaryParts, { text: prompt }], system: SYSTEM, schema: PLAN_SCHEMA, maxOutputTokens: 16000, signal, onWait, thinking: 'low' });
     return data;
   }
 
@@ -305,7 +304,7 @@ ${list}
 
 Ikuti tipe dan tingkat setiap butir. Kembalikan dalam field "soal".`;
     try {
-      const { data, model } = await generateJSON({ parts: [...primaryParts, { text: prompt }], system: SYSTEM, schema: BATCH_SCHEMA, signal, onWait });
+      const { data, model } = await generateJSON({ parts: [...primaryParts, { text: prompt }], system: SYSTEM, schema: BATCH_SCHEMA, signal, onWait, thinking: 'low' });
       ctx.model = model;
       return Array.isArray(data.soal) ? data.soal : [];
     } catch (e) {
@@ -352,8 +351,32 @@ ${targets.map((t, k) => questionForPrompt(t.q, k + 1)).join('\n')}`;
     return ok;
   }
 
+  // Jalankan tugas dengan batas paralel tertentu
+  async function pool(tasks, limit, signal) {
+    let next = 0, firstErr = null;
+    async function worker() {
+      while (next < tasks.length && !firstErr) {
+        if (signal && signal.aborted) throw new AIError('Dibatalkan.', 'cancel');
+        const t = tasks[next++];
+        try { await t(); } catch (e) { if (!firstErr) firstErr = e; }
+      }
+    }
+    await Promise.all(Array.from({ length: Math.min(limit, tasks.length) }, worker));
+    if (firstErr) throw firstErr;
+  }
+
+  // Ukuran batch: kecil supaya tiap request cepat selesai, tapi tidak terlalu
+  // banyak request supaya tidak kena batas kecepatan (rate limit) Gemini.
+  function batchSize(n) {
+    if (n <= 6) return n;
+    if (n <= 12) return Math.ceil(n / 2);
+    return Math.min(8, Math.ceil(n / 5));
+  }
+
   /**
    * Buat paket soal.
+   * Batch-batch ditulis BERSAMAAN (paralel), dan tiap batch langsung dicek ulang
+   * begitu selesai — tidak menunggu batch lain. 40 soal ≈ 2 gelombang request.
    * cfg: {mode, sources, jumlah, tipe[], ikuti, tingkat, mapel, jenjang, catatan, cekUlang}
    * onProgress({phase, done, total, text})
    */
@@ -371,6 +394,46 @@ ${targets.map((t, k) => questionForPrompt(t.q, k + 1)).join('\n')}`;
     };
     const questions = [];
     const stats = { requested: n, dropped: 0, rejected: 0 };
+    const parallel = SL.gemini.getPref() === 'teliti' ? 2 : 3;
+    let verifying = 0;
+
+    const report = (text) => onProgress({
+      phase: verifying > 0 ? 'verify' : 'write',
+      done: Math.min(n, questions.length), total: n,
+      text: text || `${questions.length} dari ${n} soal siap`
+    });
+
+    async function doBatch(slice) {
+      const raw = await writeBatch(ctx, slice, questions);
+      const made = [];
+      const missing = [];
+      slice.forEach((spec, i) => {
+        const q = validate(raw[i]);
+        if (!q) { stats.rejected++; missing.push(spec); return; }
+        if (questions.some(x => similar(x, q) > 0.72) || made.some(x => similar(x.q, q) > 0.72)) { stats.rejected++; missing.push(spec); return; }
+        made.push({ q, spec });
+      });
+
+      let keep = made.map(() => true);
+      if (cfg.cekUlang && made.length) {
+        verifying++;
+        report(`Mengecek kunci jawaban · ${questions.length} dari ${n} soal siap`);
+        try {
+          keep = await verify(ctx, made.map(m => m.q));
+        } catch (e) {
+          if (e.kind === 'cancel' || e.kind === 'key') throw e;
+          // gagal cek ulang bukan alasan membuang soal
+        } finally {
+          verifying--;
+        }
+      }
+      made.forEach((m, i) => {
+        if (keep[i]) { m.q.idx = m.spec.idx; questions.push(m.q); }
+        else { stats.dropped++; missing.push(m.spec); }
+      });
+      report();
+      return missing;
+    }
 
     try {
       onProgress({ phase: 'plan', done: 0, total: n, text: 'Membaca sumber & menyusun rencana…' });
@@ -392,40 +455,16 @@ ${targets.map((t, k) => questionForPrompt(t.q, k + 1)).join('\n')}`;
       specs.sort((a, b) => TYPE_KEYS.indexOf(a.tipe) - TYPE_KEYS.indexOf(b.tipe) || a.idx - b.idx);
       specs.forEach((s, i) => { s.idx = i; });
 
+      report(`Menulis ${n} soal sekaligus…`);
       let pending = specs;
       for (let round = 0; round < 3 && pending.length; round++) {
+        if (round) report(`Mengganti ${pending.length} soal yang kurang tepat…`);
+        const size = batchSize(pending.length);
+        const slices = [];
+        for (let b = 0; b < pending.length; b += size) slices.push(pending.slice(b, b + size));
         const missing = [];
-        for (let b = 0; b < pending.length; b += BATCH) {
-          const slice = pending.slice(b, b + BATCH);
-          onProgress({ phase: 'write', done: questions.length, total: n, text: round ? 'Mengganti soal yang kurang tepat…' : `Menulis soal ${questions.length + 1}–${Math.min(n, questions.length + slice.length)}…` });
-          const raw = await writeBatch(ctx, slice, questions);
-
-          // pasangkan hasil dengan spesifikasinya
-          const made = [];
-          slice.forEach((spec, i) => {
-            const q = validate(raw[i]);
-            if (!q) { stats.rejected++; missing.push(spec); return; }
-            if (questions.some(x => similar(x, q) > 0.72) || made.some(x => similar(x.q, q) > 0.72)) { stats.rejected++; missing.push(spec); return; }
-            made.push({ q, spec });
-          });
-
-          let keep = made.map(() => true);
-          if (cfg.cekUlang && made.length) {
-            onProgress({ phase: 'verify', done: questions.length, total: n, text: 'Mengecek ulang kunci jawaban…' });
-            try {
-              keep = await verify(ctx, made.map(m => m.q));
-            } catch (e) {
-              if (e.kind === 'cancel' || e.kind === 'key') throw e;
-              // gagal cek ulang bukan alasan membuang soal
-            }
-          }
-          made.forEach((m, i) => {
-            if (keep[i]) { m.q.idx = m.spec.idx; questions.push(m.q); }
-            else { stats.dropped++; missing.push(m.spec); }
-          });
-          onProgress({ phase: 'write', done: questions.length, total: n, text: `${questions.length} dari ${n} soal siap` });
-        }
-        pending = missing;
+        await pool(slices.map(sl => async () => { missing.push(...await doBatch(sl)); }), parallel, signal);
+        pending = missing.sort((a, b) => a.idx - b.idx);
       }
 
       questions.sort((a, b) => a.idx - b.idx);
@@ -447,7 +486,7 @@ ${targets.map((t, k) => questionForPrompt(t.q, k + 1)).join('\n')}`;
     const prompt = `Nilai jawaban siswa berikut secara adil seperti guru. Bandingkan dengan kunci/jawaban model. Beri skor 0–100 dan umpan balik singkat (1–3 kalimat, sebut apa yang kurang).
 
 ${items.map((it, k) => `Soal no ${k + 1}\n${it.q.stimulus ? `Stimulus: ${it.q.stimulus}\n` : ''}Pertanyaan: ${it.q.pertanyaan}\nKunci/jawaban model: ${it.q.kunciTeks}\nJawaban siswa: ${it.answer || '(kosong)'}\n`).join('\n')}`;
-    const { data } = await generateJSON({ parts: [{ text: prompt }], system: 'Kamu adalah guru yang menilai jawaban siswa dengan adil dan membangun.', schema: GRADE_SCHEMA, signal });
+    const { data } = await generateJSON({ parts: [{ text: prompt }], system: 'Kamu adalah guru yang menilai jawaban siswa dengan adil dan membangun.', schema: GRADE_SCHEMA, signal, thinking: 'low' });
     const map = new Map((data.hasil || []).map(h => [Number(h.no), h]));
     return items.map((_, k) => {
       const h = map.get(k + 1);
