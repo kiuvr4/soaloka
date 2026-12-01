@@ -135,15 +135,9 @@ svg.i { width: 20px; height: 20px; flex: none; stroke: currentColor; fill: none;
   border-bottom: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
 }
 .brand { display: flex; align-items: center; gap: 10px; background: none; border: 0; padding: 2px 0; text-align: left; }
-.crest {
-  width: 38px; height: 38px; flex: none; display: grid; place-items: center;
-  border-radius: 11px 11px 19px 19px;
-  background: linear-gradient(160deg, var(--accent-2), var(--accent));
-  box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--gold-bright) 70%, transparent), 0 4px 10px -4px rgba(31,58,95,.5);
-  color: var(--gold-bright);
-  font: italic 700 20px/1 var(--serif);
-}
-@media (prefers-color-scheme: dark) { .crest { background: linear-gradient(160deg, #24365a, #142038); } }
+.brand-oka { width: 40px; height: 38px; flex: none; display: block; }
+.brand-oka .oka { overflow: hidden; }
+.brand-oka .oka-bob, .brand-oka .oka-tassel { animation: none; }
 .brand-text { display: flex; flex-direction: column; line-height: 1.05; }
 .brand-name { font: 650 21px/1 var(--serif); letter-spacing: -0.02em; }
 .brand-name span { color: var(--gold); }

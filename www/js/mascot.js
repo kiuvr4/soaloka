@@ -81,8 +81,8 @@ SL.mascot = (() => {
     return '';
   }
 
-  function svg(mood = 'hai', { title = 'Oka, maskot soaloka' } = {}) {
-    return `<svg class="oka oka-${mood}" viewBox="0 0 200 220" role="img" aria-label="${title}">
+  function svg(mood = 'hai', { title = 'Oka, maskot soaloka', head = false } = {}) {
+    return `<svg class="oka oka-${mood}${head ? ' oka-head' : ''}" viewBox="${head ? '30 24 140 130' : '0 0 200 220'}" role="img" aria-label="${title}">
   <ellipse class="oka-shadow" cx="100" cy="210" rx="50" ry="6" fill="currentColor" opacity=".12"/>
   <g class="oka-bob">
     <path d="M84 196q-6 8-14 6M84 196q-2 9 2 10M84 196q4 8 10 6M116 196q-6 8-10 6M116 196q2 9-2 10M116 196q6 8 14 6" stroke="${C.beak}" stroke-width="5" stroke-linecap="round" fill="none"/>

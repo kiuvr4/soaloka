@@ -1108,6 +1108,7 @@
   // Mulai
   // =====================================================================
   function init() {
+    $('brandOka').innerHTML = OKA.svg('logo', { head: true, title: '' });
     loadDraft();
     hydrateIcons();
     ['contoh', 'kisi', 'materi'].forEach(buildEditor);
