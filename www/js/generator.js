@@ -1,7 +1,9 @@
 /* soaloka — mesin pembuat soal
- * Alur: 1 request "rencana" (cakupan topik & indikator) → beberapa batch kecil
- * yang ditulis paralel → validasi lokal → cek ulang kunci oleh AI (opsional) →
- * isi kekurangan. Untuk 40 soal: 1 rencana + 5 batch paralel (+5 cek ulang). */
+ * Alur: 1 request "rencana" (cakupan topik & indikator; dilewati untuk paket
+ * kecil) → batch berisi ≤10 soal yang ditulis paralel → validasi lokal → cek
+ * ulang kunci oleh AI (opsional) → isi kekurangan.
+ * Kuota gratis Gemini dihitung per request, jadi jumlah request ditekan:
+ * 10 soal = 1 tulis (+1 cek), 40 soal = 1 rencana + 4 tulis (+4 cek). */
 window.SL = window.SL || {};
 
 SL.generator = (() => {
@@ -42,6 +44,14 @@ SL.generator = (() => {
     type: 'OBJECT',
     properties: { soal: { type: 'ARRAY', items: Q_SCHEMA } },
     required: ['soal']
+  };
+
+  // Dipakai bila tanpa tahap rencana: judul paket ikut ditulis di request yang sama.
+  const SINGLE_SCHEMA = {
+    type: 'OBJECT',
+    properties: { judul: { type: 'STRING' }, soal: { type: 'ARRAY', items: Q_SCHEMA } },
+    required: ['judul', 'soal'],
+    propertyOrdering: ['judul', 'soal']
   };
 
   const PLAN_SCHEMA = {
@@ -292,7 +302,11 @@ ${typeRule}`;
 
   async function writeBatch(ctx, specs, existing) {
     const { cfg, primaryParts, analysis, signal, onWait } = ctx;
-    const list = specs.map((s, i) => `${i + 1}. tipe: ${s.tipe} | tingkat: ${s.tingkat} | topik: ${s.topik} | indikator: ${s.indikator}`).join('\n');
+    const list = specs.map((s, i) => `${i + 1}. tipe: ${s.tipe} | tingkat: ${s.tingkat}${s.topik ? ` | topik: ${s.topik}` : ''}${s.indikator ? ` | indikator: ${s.indikator}` : ''}`).join('\n');
+    const free = specs.some(s => !s.topik)
+      ? '\nButir tanpa topik: pilih sendiri topiknya dari sumber, sebarkan merata ke seluruh cakupan sumber, dan jangan ada dua soal yang menguji hal yang persis sama.'
+      : '';
+    const withTitle = !ctx.title;
     const avoid = existing.length
       ? `\nSoal yang SUDAH ada (jangan buat yang mirip, cari sudut/konteks lain):\n${existing.slice(-40).map(q => `- ${(q.pertanyaan || '').slice(0, 110)}`).join('\n')}\n`
       : '';
@@ -302,10 +316,12 @@ ${analysis ? `Analisis sumber: ${analysis}\n` : ''}${avoid}
 TUGAS: Buat TEPAT ${specs.length} soal, urut sesuai spesifikasi berikut:
 ${list}
 
-Ikuti tipe dan tingkat setiap butir. Kembalikan dalam field "soal".`;
+Ikuti tipe dan tingkat setiap butir.${free}${ctx.cfg.ikuti && free ? ' Bila tipe tertulis "ikuti", tentukan tipe mengikuti bentuk soal pada sumber.' : ''}
+Kembalikan dalam field "soal".${withTitle ? ' Isi juga "judul": judul singkat paket latihan (maksimal 6 kata, sebut mapel/topiknya).' : ''}`;
     try {
-      const { data, model } = await generateJSON({ parts: [...primaryParts, { text: prompt }], system: SYSTEM, schema: BATCH_SCHEMA, signal, onWait, thinking: 'low' });
+      const { data, model } = await generateJSON({ parts: [...primaryParts, { text: prompt }], system: SYSTEM, schema: withTitle ? SINGLE_SCHEMA : BATCH_SCHEMA, signal, onWait, thinking: 'low' });
       ctx.model = model;
+      if (withTitle && str(data.judul)) ctx.title = str(data.judul);
       return Array.isArray(data.soal) ? data.soal : [];
     } catch (e) {
       // Jawaban terpotong → pecah jadi dua batch lebih kecil
@@ -365,12 +381,19 @@ ${targets.map((t, k) => questionForPrompt(t.q, k + 1)).join('\n')}`;
     if (firstErr) throw firstErr;
   }
 
-  // Ukuran batch: kecil supaya tiap request cepat selesai, tapi tidak terlalu
-  // banyak request supaya tidak kena batas kecepatan (rate limit) Gemini.
+  // Ukuran batch: maksimal 10 soal per request. Batch lebih besar = request
+  // lebih sedikit = kuota harian lebih awet; 10 soal masih jauh di bawah batas
+  // panjang jawaban model.
+  const MAX_BATCH = 10;
+  const PLAN_MIN = 11; // paket ≤10 soal tidak perlu tahap rencana terpisah
   function batchSize(n) {
-    if (n <= 6) return n;
-    if (n <= 12) return Math.ceil(n / 2);
-    return Math.min(8, Math.ceil(n / 5));
+    return Math.ceil(n / Math.ceil(n / MAX_BATCH));
+  }
+
+  /** Perkiraan jumlah request ke Gemini untuk satu paket (tanpa pengulangan). */
+  function estimateRequests(n, cekUlang) {
+    const batches = Math.ceil(Math.max(1, n) / MAX_BATCH);
+    return (n >= PLAN_MIN ? 1 : 0) + batches * (cekUlang ? 2 : 1);
   }
 
   /**
@@ -389,6 +412,7 @@ ${targets.map((t, k) => questionForPrompt(t.q, k + 1)).join('\n')}`;
       primaryParts: sourceParts(cfg.sources, kinds),
       materiParts: sourceParts(cfg.sources, ['materi']),
       analysis: '',
+      title: '',
       model: '',
       onWait: (sec) => onProgress({ phase: 'wait', wait: sec })
     };
@@ -437,17 +461,22 @@ ${targets.map((t, k) => questionForPrompt(t.q, k + 1)).join('\n')}`;
 
     try {
       onProgress({ phase: 'plan', done: 0, total: n, text: 'Membaca sumber & menyusun rencana…' });
-      const p = await plan(ctx, n);
-      ctx.analysis = str(p.analisis);
-      const title = str(p.judul) || cfg.mapel || 'Latihan Soal';
-
-      let items = Array.isArray(p.butir) ? p.butir.filter(b => b && b.topik) : [];
-      if (!items.length) items = [{ topik: cfg.mapel || 'Umum', indikator: 'Konsep utama dari sumber' }];
-      while (items.length < n) items.push(items[items.length % Math.max(1, items.length)]);
-      items = items.slice(0, n);
+      let items;
+      if (n >= PLAN_MIN) {
+        const p = await plan(ctx, n);
+        ctx.analysis = str(p.analisis);
+        ctx.title = str(p.judul);
+        items = Array.isArray(p.butir) ? p.butir.filter(b => b && b.topik) : [];
+        if (!items.length) items = [{ topik: cfg.mapel || 'Umum', indikator: 'Konsep utama dari sumber' }];
+        while (items.length < n) items.push(items[items.length % Math.max(1, items.length)]);
+        items = items.slice(0, n);
+      } else {
+        // paket kecil: topik dipilih AI langsung saat menulis soal (hemat 1 request)
+        items = Array.from({ length: n }, () => ({ topik: '', indikator: '', tipe: cfg.ikuti ? 'ikuti' : '' }));
+      }
 
       const types = cfg.ikuti
-        ? items.map(b => (TYPE_KEYS.includes(b.tipe) ? b.tipe : 'pg'))
+        ? items.map(b => (TYPE_KEYS.includes(b.tipe) || b.tipe === 'ikuti' ? b.tipe : 'pg'))
         : typeSequence(cfg, n);
       const levels = shuffle(levelSequence(cfg.tingkat, n));
       let specs = items.map((b, i) => ({ idx: i, topik: str(b.topik), indikator: str(b.indikator), tipe: types[i], tingkat: levels[i] }));
@@ -457,7 +486,7 @@ ${targets.map((t, k) => questionForPrompt(t.q, k + 1)).join('\n')}`;
 
       report(`Menulis ${n} soal sekaligus…`);
       let pending = specs;
-      for (let round = 0; round < 3 && pending.length; round++) {
+      for (let round = 0; round < 2 && pending.length; round++) {
         if (round) report(`Mengganti ${pending.length} soal yang kurang tepat…`);
         const size = batchSize(pending.length);
         const slices = [];
@@ -467,7 +496,9 @@ ${targets.map((t, k) => questionForPrompt(t.q, k + 1)).join('\n')}`;
         pending = missing.sort((a, b) => a.idx - b.idx);
       }
 
-      questions.sort((a, b) => a.idx - b.idx);
+      const title = ctx.title || cfg.mapel || 'Latihan Soal';
+      // urut seperti lembar ujian: per tipe, lalu sesuai rencana
+      questions.sort((a, b) => TYPE_KEYS.indexOf(a.tipe) - TYPE_KEYS.indexOf(b.tipe) || a.idx - b.idx);
       questions.forEach(q => { delete q._tok; delete q.idx; });
       if (!questions.length) throw new AIError('AI belum berhasil membuat soal yang valid. Coba lagi atau perjelas sumbernya.', 'format');
       return { title, questions, stats: { ...stats, made: questions.length, model: ctx.model } };
@@ -475,7 +506,7 @@ ${targets.map((t, k) => questionForPrompt(t.q, k + 1)).join('\n')}`;
       if (questions.length && e.kind !== 'cancel') {
         questions.sort((a, b) => a.idx - b.idx);
         questions.forEach(q => { delete q._tok; delete q.idx; });
-        e.partial = { title: cfg.mapel || 'Latihan Soal', questions, stats: { ...stats, made: questions.length, model: ctx.model } };
+        e.partial = { title: ctx.title || cfg.mapel || 'Latihan Soal', questions, stats: { ...stats, made: questions.length, model: ctx.model } };
       }
       throw e;
     }
@@ -494,5 +525,5 @@ ${items.map((it, k) => `Soal no ${k + 1}\n${it.q.stimulus ? `Stimulus: ${it.q.st
     });
   }
 
-  return { run, grade, TYPES, TYPE_KEYS, validate, _test: { typeSequence, levelSequence, similar } };
+  return { run, grade, estimateRequests, TYPES, TYPE_KEYS, validate, _test: { typeSequence, levelSequence, similar } };
 })();
