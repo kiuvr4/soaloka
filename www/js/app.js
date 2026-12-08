@@ -181,8 +181,37 @@
   // Navigasi antar layar
   // =====================================================================
   let currentView = 'create';
-  function show(view) {
+  // Di layar lebar (tablet) daftar nomor soal selalu tampil di panel samping.
+  const wide = window.matchMedia('(min-width: 760px)');
+  const gridShown = () => !$('navGrid').hidden || wide.matches;
+
+  // Tombol "kembali" Android: tiap layar selain beranda punya satu entri riwayat,
+  // jadi tombol kembali membawa ke beranda, bukan menutup aplikasi.
+  let skipPop = 0;
+  function syncHistory(view) {
+    try {
+      const inApp = history.state && history.state.sl;
+      if (view === 'create') { if (inApp) { skipPop++; history.back(); } }
+      else if (inApp) history.replaceState({ sl: view }, '');
+      else history.pushState({ sl: view }, '');
+    } catch { /* abaikan */ }
+  }
+  function onBack() {
+    if (skipPop > 0) { skipPop--; return; }
+    const open = document.querySelector('dialog[open]');
+    if (open) { open.close(); history.pushState({ sl: currentView }, ''); return; }
+    if (currentView === 'progress') {
+      history.pushState({ sl: 'progress' }, '');
+      toast('Sedang menyusun soal. Tekan "Batalkan" untuk berhenti.');
+      return;
+    }
+    if (currentView === 'quiz') { persistSession(); if (!(S.session && S.session.finished)) toast('Progres tersimpan'); }
+    if (currentView !== 'create') show('create', { fromHistory: true });
+  }
+
+  function show(view, { fromHistory = false } = {}) {
     document.querySelectorAll('.view').forEach(v => { v.hidden = v.id !== `view-${view}`; });
+    if (!fromHistory) syncHistory(view);
     currentView = view;
     window.scrollTo({ top: 0 });
     if (view === 'create') { renderResume(); okaIn('heroOka', 'hai'); $('okaSays').innerHTML = greeting(); }
@@ -384,11 +413,12 @@
     const n = S.opts.jumlah;
     const batches = Math.ceil(n / 10);
     const est = Math.round((batches * (S.opts.cekUlang ? 50 : 30) + 15) / 10) * 10;
-    let txt = `Perkiraan ±${est < 60 ? `${est} detik` : `${Math.round(est / 60)} menit`}`;
-    if (!G.getKey()) txt = 'Atur API key Gemini dulu di Pengaturan (ikon kanan atas).';
+    const req = GEN.estimateRequests(n, S.opts.cekUlang);
+    let txt = `Perkiraan ±${est < 60 ? `${est} detik` : `${Math.round(est / 60)} menit`} · ${req} request ke Gemini`;
+    if (!G.hasKey()) txt = 'Atur API key Gemini dulu di Pengaturan (ikon kanan atas).';
     else if (!hasContent(S.mode)) txt = `Isi ${SRC_COPY[S.mode].title.toLowerCase()} dulu ya.`;
     $('generateHint').textContent = txt;
-    $('keyDot').hidden = Boolean(G.getKey());
+    $('keyDot').hidden = G.hasKey();
   }
 
   function bindPaste() {
@@ -407,7 +437,7 @@
   // PROSES MEMBUAT SOAL
   // =====================================================================
   async function startGenerate() {
-    if (!G.getKey()) { openSettings(); toast('Masukkan API key Gemini dulu'); return; }
+    if (!G.hasKey()) { openSettings(); toast('Masukkan API key Gemini dulu'); return; }
     if (!hasContent(S.mode)) { toast(`Isi ${SRC_COPY[S.mode].title.toLowerCase()} dulu ya`); return; }
 
     const cfg = {
@@ -509,7 +539,10 @@
     const acts = [];
     if (e.partial) acts.push('<button class="btn primary" id="btnUsePartial" type="button">Kerjakan yang sudah jadi</button>');
     if (e.kind === 'key') acts.push('<button class="btn primary" id="btnFixKey" type="button">Atur API key</button>');
-    else acts.push('<button class="btn ghost" id="btnRetry" type="button">Coba lagi</button>');
+    else {
+      if (e.kind === 'quota' && e.daily) acts.push('<button class="btn primary" id="btnFixKey" type="button">Tambah API key</button>');
+      acts.push('<button class="btn ghost" id="btnRetry" type="button">Coba lagi</button>');
+    }
     acts.push('<button class="btn ghost" id="btnBack" type="button">Kembali</button>');
     $('progActions').innerHTML = acts.join('');
     $('btnUsePartial') && $('btnUsePartial').addEventListener('click', () => finishGenerate(e.partial, cfg));
@@ -677,7 +710,7 @@
     card.innerHTML = body;
     typeset(card);
     bindAnswerUI(q, i);
-    if (!$('navGrid').hidden) renderNavGrid();
+    if (gridShown()) renderNavGrid();
   }
 
   function answerUI(q, a, locked) {
@@ -925,13 +958,14 @@
         <div class="topic"><div class="topic-row"><span>${esc(x.name)}</span><span>${x.pct}% · ${x.n} soal</span></div>
         <div class="bar"><div class="bar-fill" style="width:${x.pct}%;background:${x.pct >= 75 ? 'var(--ok)' : x.pct >= 50 ? 'var(--warn)' : 'var(--bad)'}"></div></div></div>`).join('');
     } else tc.hidden = true;
+    tc.parentElement.classList.toggle('solo', tc.hidden);
 
     // tombol nilai uraian dengan AI
     const essayIdx = ss.questions.map((q, k) => k).filter(k => {
       const q = ss.questions[k];
       return (q.tipe === 'uraian' || (q.tipe === 'isian' && sessionScore(ss, k) === 0)) && isAnswered(q, ss.answers[k]) && ss.self[k] == null && !ss.ai[k];
     });
-    $('gradeBox').innerHTML = essayIdx.length && G.getKey()
+    $('gradeBox').innerHTML = essayIdx.length && G.hasKey()
       ? `<div class="card row wrap" style="justify-content:space-between"><span>${essayIdx.length} jawaban isian/uraian bisa dinilai AI.</span><button class="btn ghost" id="btnGrade" type="button">${icon('sparkle')} Nilai dengan AI</button></div>`
       : '';
     $('btnGrade') && $('btnGrade').addEventListener('click', async (ev) => {
@@ -1056,12 +1090,45 @@
   // =====================================================================
   let prefDraft = 'cepat';
   function openSettings() {
-    $('setKey').value = G.getKey();
+    $('setKey').value = '';
     $('setKey').type = 'password';
     $('testResult').textContent = '';
+    $('keyMsg').textContent = '';
     prefDraft = G.getPref();
     $('setPref').querySelectorAll('button').forEach(b => b.classList.toggle('on', b.dataset.v === prefDraft));
+    renderKeys();
     $('dlgSettings').showModal();
+  }
+
+  function renderKeys() {
+    const list = G.keyStatus();
+    const el = $('keyList');
+    if (!list.length) {
+      el.innerHTML = '<div class="key-empty">Belum ada API key. Tempel key dari Google AI Studio di bawah.</div>';
+    } else {
+      el.innerHTML = list.map((k, i) => `
+        <div class="key-row ${k.state}">
+          <span class="key-dot" aria-hidden="true"></span>
+          <span class="key-main">
+            <code>${esc(k.masked)}</code>
+            <small>${esc(k.text)}</small>
+          </span>
+          <button type="button" class="icon-btn" data-act="test" data-i="${i}" aria-label="Cek key ini">${icon('refresh')}</button>
+          <button type="button" class="icon-btn" data-act="del" data-i="${i}" aria-label="Hapus key ini">${icon('trash')}</button>
+        </div>`).join('');
+    }
+    updateHint();
+  }
+
+  async function testOne(key) {
+    try {
+      await G.testKey(key);
+      return true;
+    } catch (e) {
+      return e;
+    } finally {
+      renderKeys();
+    }
   }
 
   function bindSettings() {
@@ -1072,25 +1139,59 @@
       $('setPref').querySelectorAll('button').forEach(x => x.classList.toggle('on', x === b));
     });
     $('btnShowKey').addEventListener('click', () => { const k = $('setKey'); k.type = k.type === 'password' ? 'text' : 'password'; });
+
+    const addKey = async () => {
+      const msg = $('keyMsg');
+      // boleh tempel beberapa key sekaligus (dipisah baris/spasi/koma)
+      const raw = $('setKey').value.split(/[\s,;]+/).map(x => x.trim()).filter(Boolean);
+      if (!raw.length) { msg.textContent = 'Tempel API key dulu.'; return; }
+      const existing = G.getKeys().map(k => k.key);
+      const fresh = raw.filter(k => !existing.includes(k));
+      if (!fresh.length) { msg.textContent = 'Key ini sudah tersimpan.'; return; }
+      G.setKeys([...existing, ...fresh]);
+      $('setKey').value = '';
+      renderKeys();
+      msg.textContent = 'Mengecek key…';
+      const results = await Promise.all(fresh.map(testOne));
+      const bad = results.filter(r => r !== true);
+      msg.textContent = bad.length
+        ? `${fresh.length - bad.length} key valid, ${bad.length} bermasalah: ${bad[0].message}`
+        : (fresh.length > 1 ? `${fresh.length} key ditambahkan dan valid.` : 'Key ditambahkan dan valid.');
+      msg.style.color = bad.length ? 'var(--bad)' : 'var(--ok)';
+    };
+    $('btnAddKey').addEventListener('click', addKey);
+    $('setKey').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); addKey(); } });
+
+    $('keyList').addEventListener('click', async e => {
+      const b = e.target.closest('button[data-act]');
+      if (!b) return;
+      const k = G.getKeys()[Number(b.dataset.i)];
+      if (!k) return;
+      if (b.dataset.act === 'del') {
+        G.setKeys(G.getKeys().map(x => x.key).filter(x => x !== k.key));
+        renderKeys();
+        toast('Key dihapus');
+      } else {
+        b.disabled = true;
+        const r = await testOne(k.key);
+        toast(r === true ? 'Key valid' : r.message, 3500);
+      }
+    });
+
     $('btnTestKey').addEventListener('click', async () => {
       const out = $('testResult');
-      const key = $('setKey').value.trim();
-      if (!key) { out.textContent = 'Isi API key dulu.'; return; }
-      G.setKey(key);
-      G.setPref(prefDraft);
-      out.textContent = 'Menguji…';
-      try {
-        const model = await G.testConnection();
-        out.textContent = `✓ Terhubung (${model})`;
-        out.style.color = 'var(--ok)';
-      } catch (e) {
-        out.textContent = e.message;
-        out.style.color = 'var(--bad)';
-      }
-      updateHint();
+      const keys = G.getKeys();
+      if (!keys.length) { out.textContent = 'Belum ada key.'; return; }
+      out.style.color = '';
+      out.textContent = 'Mengecek…';
+      const res = await Promise.all(keys.map(k => testOne(k.key)));
+      const ok = res.filter(r => r === true).length;
+      out.textContent = ok === keys.length ? `✓ Semua key valid (${ok})` : `${ok} dari ${keys.length} key valid`;
+      out.style.color = ok === keys.length ? 'var(--ok)' : 'var(--bad)';
     });
     $('btnSaveSettings').addEventListener('click', () => {
-      G.setKey($('setKey').value.trim());
+      const pending = $('setKey').value.split(/[\s,;]+/).map(x => x.trim()).filter(Boolean);
+      if (pending.length) G.setKeys([...G.getKeys().map(k => k.key), ...pending]);
       G.setPref(prefDraft);
       updateHint();
       toast('Pengaturan disimpan');
@@ -1136,7 +1237,7 @@
       ss.flagged[ss.idx] = !ss.flagged[ss.idx];
       persistSession();
       $('btnFlag').classList.toggle('on', ss.flagged[ss.idx]);
-      if (!$('navGrid').hidden) renderNavGrid();
+      if (gridShown()) renderNavGrid();
     });
     $('btnGrid').addEventListener('click', () => {
       const g = $('navGrid');
@@ -1165,6 +1266,8 @@
         if (btn) btn.click();
       }
     });
+    window.addEventListener('popstate', onBack);
+    wide.addEventListener && wide.addEventListener('change', () => { if (currentView === 'quiz' && S.session) renderNavGrid(); });
     window.addEventListener('pagehide', persistSession);
     document.addEventListener('visibilitychange', () => { if (document.hidden) persistSession(); });
 

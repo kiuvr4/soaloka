@@ -13,6 +13,7 @@
 </head>
 <body>
   <header class="topbar">
+   <div class="topbar-inner">
     <button class="brand" id="btnHome" type="button" aria-label="Beranda">
       <span class="brand-oka" id="brandOka" aria-hidden="true"></span>
       <span class="brand-text"><span class="brand-name">soaloka<span>.</span></span><span class="brand-sub">Ruang latihan soal</span></span>
@@ -23,6 +24,7 @@
         <span class="dot" id="keyDot" hidden></span>
       </button>
     </div>
+   </div>
   </header>
 
   <main>
@@ -40,6 +42,8 @@
         <div class="hero-oka" id="heroOka"></div>
       </section>
 
+      <div class="create-grid">
+      <div class="create-main">
       <div class="chapter">Bab I <b>Sumber soal</b></div>
 
       <div class="modes" role="tablist" aria-label="Sumber soal">
@@ -72,9 +76,11 @@
         </summary>
         <div id="supportHost"></div>
       </details>
+      </div>
 
+      <aside class="create-side">
       <div class="chapter">Bab II <b>Pengaturan</b></div>
-      <div class="card">
+      <div class="card settings-card">
 
         <div class="grid2">
           <label class="field">
@@ -140,6 +146,8 @@
         <span data-icon="sparkle"></span> Susun paket soal
       </button>
       <p class="hint center" id="generateHint"></p>
+      </aside>
+      </div>
     </section>
 
     <!-- ============ PROSES ============ -->
@@ -177,19 +185,28 @@
         <button class="icon-btn" id="btnGrid" type="button" aria-label="Daftar soal" data-icon="grid"></button>
       </div>
       <div class="bar thin"><div class="bar-fill" id="quizBar"></div></div>
-      <div class="navgrid" id="navGrid" hidden></div>
-
-      <article class="qcard" id="qCard"></article>
-
-      <div class="quiz-nav">
-        <button class="btn ghost" id="btnPrev" type="button"><span data-icon="chevron-left"></span> Sebelumnya</button>
-        <button class="icon-btn flag" id="btnFlag" type="button" aria-label="Tandai ragu-ragu" data-icon="flag"></button>
-        <button class="btn primary" id="btnNext" type="button">Berikutnya <span data-icon="chevron-right"></span></button>
+      <div class="quiz-layout">
+        <aside class="quiz-side">
+          <div class="side-head">
+            <strong>Daftar soal</strong>
+            <span class="legend"><i class="lg-ans"></i>dijawab <i class="lg-flag"></i>ragu</span>
+          </div>
+          <div class="navgrid" id="navGrid" hidden></div>
+        </aside>
+        <div class="quiz-main">
+          <article class="qcard" id="qCard"></article>
+          <div class="quiz-nav">
+            <button class="btn ghost" id="btnPrev" type="button"><span data-icon="chevron-left"></span> Sebelumnya</button>
+            <button class="icon-btn flag" id="btnFlag" type="button" aria-label="Tandai ragu-ragu" data-icon="flag"></button>
+            <button class="btn primary" id="btnNext" type="button">Berikutnya <span data-icon="chevron-right"></span></button>
+          </div>
+        </div>
       </div>
     </section>
 
     <!-- ============ HASIL ============ -->
     <section class="view" id="view-result" hidden>
+      <div class="result-top">
       <div class="score-card">
         <div class="ring" id="scoreRing"><span id="scoreValue">0</span></div>
         <div>
@@ -199,9 +216,10 @@
           <div class="score-grade" id="scoreGrade"></div>
         </div>
         <div class="score-oka" id="scoreOka"></div>
+        <div class="row wrap score-actions" id="resultActions"></div>
       </div>
-      <div class="row wrap" id="resultActions"></div>
       <div class="card" id="topicCard"></div>
+      </div>
       <div class="review-head">
         <h2>Pembahasan</h2>
         <div class="seg small" id="reviewFilter">
@@ -220,7 +238,7 @@
         <button class="icon-btn" id="btnHistoryBack" type="button" aria-label="Kembali" data-icon="chevron-left"></button>
         <h1>Riwayat</h1>
       </div>
-      <div id="historyList"></div>
+      <div id="historyList" class="history-grid"></div>
     </section>
   </main>
 
@@ -232,14 +250,26 @@
         <button class="icon-btn" value="cancel" aria-label="Tutup" data-icon="x"></button>
       </div>
 
-      <label class="field">
+      <div class="field">
         <span>Gemini API key</span>
+        <div class="keys" id="keyList"></div>
         <div class="input-group">
-          <input id="setKey" type="password" placeholder="AIza…" autocomplete="off" spellcheck="false" />
+          <input id="setKey" type="password" placeholder="Tempel API key (AIza…)" autocomplete="off" spellcheck="false" />
           <button type="button" class="icon-btn" id="btnShowKey" aria-label="Tampilkan" data-icon="eye"></button>
+          <button type="button" class="btn primary" id="btnAddKey">Tambah</button>
         </div>
-        <small class="hint">Gratis dari <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">Google AI Studio</a> → <em>Create API key</em>. Disimpan hanya di perangkat ini.</small>
-      </label>
+        <p class="hint" id="keyMsg" role="status"></p>
+      </div>
+
+      <details class="keyhelp">
+        <summary>Kenapa key cepat habis &amp; cara menambah kuota</summary>
+        <ol>
+          <li>Kuota gratis Gemini dihitung <b>per project Google</b>, bukan per key, dan pulih setiap hari sekitar pukul 14.00–15.00 WIB.</li>
+          <li>Membuat key baru di project yang <b>sama</b> tidak menambah kuota. Di <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">Google AI Studio</a>, pilih <em>Create API key</em> → <em>Create API key in new project</em>.</li>
+          <li>Simpan beberapa key dari project berbeda di sini. Kalau kuota satu key habis, soaloka otomatis pindah ke key berikutnya.</li>
+          <li>Key disimpan hanya di perangkat ini.</li>
+        </ol>
+      </details>
 
       <div class="field">
         <span>Model AI</span>
@@ -249,8 +279,8 @@
         </div>
       </div>
 
-      <div class="row">
-        <button type="button" class="btn ghost" id="btnTestKey">Tes koneksi</button>
+      <div class="row wrap">
+        <button type="button" class="btn ghost" id="btnTestKey" data-icon="refresh"> Cek semua key</button>
         <span class="hint" id="testResult"></span>
       </div>
 
