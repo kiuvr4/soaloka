@@ -9,9 +9,9 @@ SL.gemini = (() => {
   const KEYS_STORE = 'soaloka.apiKeys';
   const OLD_KEY_STORE = 'soaloka.apiKey';
   const PREF_STORE = 'soaloka.modelPref';
-  const MODEL_CACHE = 'soaloka.models.v2';
+  const MODEL_CACHE = 'soaloka.models.v3';
   const CACHE_TTL = 12 * 60 * 60 * 1000;
-  const FALLBACK_MODELS = ['gemini-flash-latest', 'gemini-2.5-flash', 'gemini-3-flash-preview', 'gemini-2.5-pro'];
+  const FALLBACK_MODELS = ['gemini-flash-lite-latest', 'gemini-2.5-flash-lite', 'gemini-flash-latest', 'gemini-2.5-flash', 'gemma-3-27b-it'];
   const TIMEOUT_MS = 180000;
 
   class AIError extends Error {
@@ -118,7 +118,11 @@ SL.gemini = (() => {
   }
 
   // ---------- Pemilihan model ----------
-  const EXCLUDE = /lite|image|tts|audio|live|embed|robotics|computer|nano|aqa|learnlm|gemma|vision|native|exp-|-exp|thinking|deep-research/i;
+  // Kuota gratis dihitung TERPISAH untuk tiap model. Flash kuotanya kecil
+  // (puluhan request/hari), Flash-Lite jauh lebih besar (ratusan), dan Gemma
+  // paling longgar (ribuan). Dengan memakai semuanya sebagai cadangan
+  // berurutan, satu key bisa dipakai jauh lebih lama.
+  const EXCLUDE = /image|tts|audio|live|embed|robotics|computer|nano|aqa|learnlm|vision|native|exp-|-exp|thinking|deep-research|customtools/i;
 
   function scoreModel(name) {
     const m = name.match(/^gemini-(\d+(?:\.\d+)?)-/);
@@ -128,14 +132,26 @@ SL.gemini = (() => {
     if (/\d{2}-\d{4}$|-\d{3}$/.test(name)) v -= 0.01; // versi bertanggal
     return v;
   }
+  function scoreGemma(name) {
+    const v = parseFloat((name.match(/^gemma-(\d+(?:\.\d+)?)/) || [])[1]) || 0;
+    const size = parseFloat((name.match(/-(\d+)b-/) || [])[1]) || 0;
+    return v * 1000 + size;
+  }
+  const isGemma = (m) => /^gemma-/.test(m);
 
   function rankModels(names, pref) {
     const usable = names.filter(n => /^gemini-/.test(n) && /flash|pro/.test(n) && !EXCLUDE.test(n));
     const byScore = (a, b) => scoreModel(b) - scoreModel(a);
-    const flash = usable.filter(n => /flash/.test(n)).sort(byScore);
+    const lite = usable.filter(n => /flash-lite/.test(n)).sort(byScore);
+    const flash = usable.filter(n => /flash/.test(n) && !/lite/.test(n)).sort(byScore);
     const pro = usable.filter(n => /pro/.test(n)).sort(byScore);
-    const ordered = pref === 'teliti' ? [...pro.slice(0, 2), ...flash.slice(0, 2)] : [...flash.slice(0, 3), ...pro.slice(0, 1)];
-    return ordered.length ? ordered : FALLBACK_MODELS;
+    // Gemma: hanya varian instruksi (-it) yang cukup besar untuk menyusun soal
+    const gemma = names.filter(n => isGemma(n) && /-it$/.test(n) && !/-e\d+b-|-1b-|-2b-|-4b-|embed/.test(n))
+      .sort((a, b) => scoreGemma(b) - scoreGemma(a));
+    const ordered = pref === 'teliti'
+      ? [...pro.slice(0, 1), ...flash.slice(0, 2), ...lite.slice(0, 2), ...gemma.slice(0, 2)]
+      : [...lite.slice(0, 2), ...flash.slice(0, 2), ...gemma.slice(0, 2)];
+    return ordered.length ? [...new Set(ordered)] : FALLBACK_MODELS;
   }
 
   async function listModels(key, signal) {
@@ -275,7 +291,7 @@ SL.gemini = (() => {
   // Tingkat "berpikir" model. Berpikir panjang = jawaban jauh lebih lambat, jadi
   // untuk menulis soal cukup "low"; mode Teliti dibiarkan berpikir bebas.
   function thinkingConfig(model, level) {
-    if (!level || level === 'auto') return null;
+    if (!level || level === 'auto' || isGemma(model)) return null;
     if (/^gemini-3/.test(model)) return { thinkingLevel: level === 'high' ? 'high' : 'low' };
     // gemini-2.5 & alias -latest memakai thinkingBudget (bila ditolak, otomatis dilepas)
     if (level === 'high') return { thinkingBudget: -1 };
@@ -296,14 +312,32 @@ SL.gemini = (() => {
     if (system) body.systemInstruction = { parts: [{ text: system }] };
     if (getPref() === 'teliti' && thinking !== 'high') thinking = 'auto';
 
+    // Gemma tidak mendukung mode JSON, instruksi sistem, maupun PDF; jadi
+    // skemanya ditulis di prompt dan jawabannya diurai sendiri.
+    const hasPdf = parts.some(p => p.inlineData && /pdf/.test(p.inlineData.mimeType || ''));
+    const gemmaBody = {
+      contents: [{
+        role: 'user',
+        parts: [
+          ...(system ? [{ text: system }] : []),
+          ...parts,
+          { text: `\nBALAS HANYA DENGAN SATU OBJEK JSON yang valid (tanpa teks lain, tanpa \`\`\`), mengikuti skema berikut. Semua field wajib diisi.\n${JSON.stringify(schema)}` }
+        ]
+      }],
+      generationConfig: { maxOutputTokens: Math.min(maxOutputTokens, 8192), temperature: 0.7 }
+    };
+
     let lastErr = null;      // error "biasa" (server/format/model)
     let quotaHit = false;    // ada key yang kuota hariannya habis
     let keyErr = null;       // ada key yang ditolak
+    let gemmaSkipped = false; // cadangan Gemma dilewati karena ada PDF
 
     for (const model of chain) {
+      if (isGemma(model) && hasPdf) { gemmaSkipped = true; continue; }
       let think = thinkingConfig(model, thinking);
       let modelDone = false;  // masalahnya di model, bukan di key → lanjut ke model berikutnya
       const keys = keyOrder(model);
+      if (!keys.length && loadKeys().some(k => !k.invalid && k.exhausted[model])) quotaHit = true;
 
       for (let ki = 0; ki < keys.length && !modelDone; ki++) {
         const key = keys[ki];
@@ -323,7 +357,8 @@ SL.gemini = (() => {
             onWait && onWait(0, model);
           }
 
-          const req = think ? { ...body, generationConfig: { ...body.generationConfig, thinkingConfig: think } } : body;
+          const req = isGemma(model) ? gemmaBody
+            : think ? { ...body, generationConfig: { ...body.generationConfig, thinkingConfig: think } } : body;
           const r = await post(model, key, req, signal);
 
           if (r.ok) {
@@ -337,7 +372,7 @@ SL.gemini = (() => {
             const out = ((cand.content && cand.content.parts) || []).filter(p => !p.thought).map(p => p.text || '').join('');
             if (cand.finishReason === 'MAX_TOKENS') throw new AIError('Jawaban AI terpotong.', 'truncated');
             const data = parseJSON(out);
-            if (data) { promoteModel(model); return { data, model }; }
+            if (data) return { data, model }; // urutan model tetap: besok kembali ke model terbaik
             if (!formatRetry && cand.finishReason !== 'SAFETY') { formatRetry = true; continue; }
             lastErr = cand.finishReason === 'SAFETY'
               ? new AIError('Jawaban ditahan filter keamanan Gemini.', 'blocked')
@@ -419,6 +454,11 @@ SL.gemini = (() => {
     if (!hasKey()) throw keyErr || new AIError('Semua API key yang tersimpan tidak valid. Periksa lagi di Pengaturan.', 'key');
     if (quotaHit && !(lastErr && ['blocked', 'format', 'timeout'].includes(lastErr.kind))) {
       const n = loadKeys().filter(k => !k.invalid).length;
+      if (gemmaSkipped) {
+        throw new AIError(
+          `Kuota harian model Gemini sudah habis, dan model cadangan (Gemma) tidak bisa membaca PDF. ` +
+          `Ubah PDF jadi foto/screenshot atau tempel teksnya, tambahkan API key dari project lain, atau tunggu kuota pulih sekitar pukul ${fmtReset()}.`, 'quota', { daily: true });
+      }
       throw new AIError(
         `Kuota gratis harian ${n > 1 ? `semua (${n}) API key` : 'API key-mu'} sudah habis. Kuota pulih sekitar pukul ${fmtReset()}. ` +
         'Supaya bisa lanjut sekarang, tambahkan API key dari project Google lain di Pengaturan.', 'quota', { daily: true });
